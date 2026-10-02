@@ -39,9 +39,12 @@ SERVER_FILES=(
 
 # Paths under packages/paperclip-runner/src. The published server carries its own copy of
 # the runner's TypeScript build in dist/vendor/paperclip-runner and imports that copy, so a
-# patched file replaces it there. The Rust runner binary is not built here and stays as published.
+# patched file replaces it there. The Rust runner is not built here: runner-binary.sh builds it.
 RUNNER_FILES=(
   live/runnerd-codex-transport.ts
+  semantic-tools/dispatcher.ts
+  semantic-tools/paperclip-dispatcher.ts
+  semantic-tools/redaction.ts
 )
 
 out="${1:?usage: server-overlay.sh <out-dir>}"
@@ -64,10 +67,10 @@ if [ -n "$missing" ]; then
   exit 1
 fi
 runner_missing="$(git -C "$REPO_ROOT" diff --name-only "$base" -- packages/paperclip-runner \
-  | grep -vE '\.test\.ts$|\.d\.ts$|/__tests__/' | sed 's#^packages/paperclip-runner/src/##' \
+  | grep -vE '\.test\.ts$|\.d\.ts$|/__tests__/|^packages/paperclip-runner/runner/' | sed 's#^packages/paperclip-runner/src/##' \
   | grep -vxF -f <(printf '%s\n' "${RUNNER_FILES[@]}") || true)"
 if [ -n "$runner_missing" ]; then
-  { echo "server-overlay: runner files changed from upstream $base but not in RUNNER_FILES (Rust and other non-src changes have no install path):"; echo "$runner_missing"; } >&2
+  { echo "server-overlay: runner files changed from upstream $base but not in RUNNER_FILES (Rust ships through runner-binary.sh; other non-src changes have no install path):"; echo "$runner_missing"; } >&2
   exit 1
 fi
 esbuild="$REPO_ROOT/node_modules/.bin/esbuild"

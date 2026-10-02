@@ -2,8 +2,9 @@
 # Install Slashbin's Paperclip build: the official npm release, with this fork's
 # @paperclipai/shared, @paperclipai/db, UI and patched server files laid over it.
 #
-# Why an overlay and not a full source build: the full build compiles a Rust runner
-# and a C native module, and our patches touch neither. They live in packages/shared,
+# Why an overlay and not a full source build: the full build also compiles a C native
+# module and packages our patches do not touch. The patches live in the Rust runner
+# (built by runner-binary.sh, so cargo is required), packages/shared,
 # packages/db (schema and migrations), ui and the few server and runner TypeScript files server-overlay.sh lists (see slashbin/PATCHES.md), so
 # every other server file, the CLI and the adapters run exactly as published.
 #
@@ -45,6 +46,7 @@ cp -r packages/shared/dist "$mods/shared/dist"
 cp -r packages/db/dist "$mods/db/dist"
 cp -r ui/dist "$mods/server/ui-dist"
 slashbin/server-overlay.sh "$mods/server/dist"
+slashbin/runner-binary.sh "$mods/server/dist/vendor/paperclip-runner/bin/paperclip-runnerd"
 git rev-parse HEAD > "$stage/SLASHBIN_COMMIT"
 
 rm -rf "$PREFIX.old"
