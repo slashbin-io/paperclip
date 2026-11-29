@@ -162,5 +162,12 @@ export const heartbeatRuns = pgTable(
       sql`(${table.contextSnapshot} ->> 'taskKey')`,
       table.createdAt.desc(),
     ),
+    // The second arm of run-secret-redaction's valuesForIssue OR. Without it the OR cannot use the issueId
+    // index above and every issue read seq-scans the whole table (97% of Paperclip's Postgres time, 2026-11-28).
+    companyCtxPaperclipIssueCreatedIdx: index("heartbeat_runs_company_ctx_pc_issue_created_idx").on(
+      table.companyId,
+      sql`((${table.contextSnapshot} -> 'paperclipIssue') ->> 'id')`,
+      table.createdAt.desc(),
+    ),
   }),
 );
