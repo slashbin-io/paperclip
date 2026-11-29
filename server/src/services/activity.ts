@@ -428,20 +428,28 @@ export function activityService(db: Db) {
             eq(agents.companyId, heartbeatRuns.companyId),
           ),
         )
+        // A run belongs to the issue when its context names the issue OR it logged activity on the issue. Written as
+        // `id IN (indexed branch UNION indexed branch)`, never as `issueId = $ OR EXISTS (...)`: Postgres cannot index an
+        // OR whose arm is a correlated subquery, so the OR form walked every run of the company and detoasted each
+        // ~31 kB context_snapshot to test it (2026-11-29 prod EXPLAIN: 2,065 ms and 183k buffers for a 2-run issue;
+        // this form, 0.37 ms and 89 buffers). The first branch is heartbeat_runs_company_ctx_issue_created_idx, the
+        // second activity_log_entity_type_id_idx. Same rows: issue-runs-union.test.ts.
         .where(
           and(
             eq(heartbeatRuns.companyId, companyId),
-            or(
-              sql`${heartbeatRuns.contextSnapshot} ->> 'issueId' = ${issueId}`,
-              sql`exists (
-                select 1
-                from ${activityLog}
-                where ${activityLog.companyId} = ${companyId}
-                  and ${activityLog.entityType} = 'issue'
-                  and ${activityLog.entityId} = ${issueId}
-                  and ${activityLog.runId} = ${heartbeatRuns.id}
-              )`,
-            ),
+            sql`${heartbeatRuns.id} in (
+              select issue_runs.id
+              from ${heartbeatRuns} as issue_runs
+              where issue_runs.company_id = ${companyId}
+                and issue_runs.context_snapshot ->> 'issueId' = ${issueId}
+              union
+              select ${activityLog.runId}
+              from ${activityLog}
+              where ${activityLog.companyId} = ${companyId}
+                and ${activityLog.entityType} = 'issue'
+                and ${activityLog.entityId} = ${issueId}
+                and ${activityLog.runId} is not null
+            )`,
           ),
         )
         .orderBy(desc(heartbeatRuns.createdAt));

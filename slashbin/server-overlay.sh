@@ -31,6 +31,7 @@ SERVER_FILES=(
   services/recovery/service.ts
   services/execution-blocker.ts
   services/routable-blocked.ts
+  services/activity.ts
 )
 
 out="${1:?usage: server-overlay.sh <out-dir>}"
