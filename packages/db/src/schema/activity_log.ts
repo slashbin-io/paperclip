@@ -1,3 +1,4 @@
+import { sql } from "drizzle-orm";
 import { pgTable, uuid, text, timestamp, jsonb, index } from "drizzle-orm/pg-core";
 import { companies } from "./companies.js";
 import { agents } from "./agents.js";
@@ -33,5 +34,12 @@ export const activityLog = pgTable(
     ),
     runIdIdx: index("activity_log_run_id_idx").on(table.runId),
     entityIdx: index("activity_log_entity_type_id_idx").on(table.entityType, table.entityId),
+    // The second arm of activity.forIssue's OR (project/skill rows created from an issue). Without it the OR
+    // cannot use entityIdx and every issue activity read seq-scans the whole table (2026-11-29 prod EXPLAIN).
+    // Partial on IS NOT NULL, not on action: drizzle binds the action values as parameters, and a generic plan
+    // cannot prove `action = $n` matches an action predicate, while a strict `=` always implies IS NOT NULL.
+    sourceIssueIdx: index("activity_log_source_issue_idx")
+      .on(sql`(${table.details} ->> 'sourceIssueId')`)
+      .where(sql`(${table.details} ->> 'sourceIssueId') IS NOT NULL`),
   }),
 );

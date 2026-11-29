@@ -1,0 +1,2 @@
+-- paperclip:migration-safety-ignore large-create-index-not-concurrently: The migration runner wraps each migration in a transaction, so CONCURRENTLY is unavailable. The build scans activity_log once (prod 2026-11-29: 254k rows, 207 MB heap) and holds inserts only for that scan, measured at production size by activity-log-source-issue-index-build.bench.test.ts.
+CREATE INDEX IF NOT EXISTS "activity_log_source_issue_idx" ON "activity_log" USING btree (("details" ->> 'sourceIssueId')) WHERE ("activity_log"."details" ->> 'sourceIssueId') IS NOT NULL;
