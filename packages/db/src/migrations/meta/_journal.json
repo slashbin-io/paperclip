@@ -2073,6 +2073,13 @@
       "when": 1795916029747,
       "tag": "0297_heartbeat_context_paperclip_issue_index",
       "breakpoints": true
+    },
+    {
+      "idx": 298,
+      "version": "7",
+      "when": 1795964037751,
+      "tag": "0298_activity_log_source_issue_index",
+      "breakpoints": true
     }
   ]
 }
