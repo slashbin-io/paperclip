@@ -17,9 +17,11 @@ import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } fro
 // tighter memory cap, so a pass here implies a pass there:
 //   systemd-run --user --scope -p MemoryMax=2G -p MemorySwapMax=0 unshare -rm sh -c \
 //     'mount -t tmpfs -o size=64m tmpfs /dev/shm && exec unshare -U --map-user=1000 --map-group=1000 \
-//      env PAPERCLIP_INDEX_BENCH=1 pnpm exec vitest run src/heartbeat-paperclip-issue-index-build.bench.test.ts'
+//      env TMPDIR=$HOME/.cache/pc-bench PAPERCLIP_INDEX_BENCH=1 pnpm exec vitest run src/heartbeat-paperclip-issue-index-build.bench.test.ts'
+// TMPDIR must be on disk: on a tmpfs /tmp the data dir counts against the memory cap.
 // The report records the limits it actually ran under (cgroup memory.max and memory.peak, /dev/shm size).
-// PAPERCLIP_INDEX_BENCH_PARALLEL=N forces an N-worker parallel build, the worst case for /dev/shm.
+// PAPERCLIP_INDEX_BENCH_PARALLEL=N allows up to N parallel build workers (the /dev/shm worst case); the
+// report records that ceiling, not how many workers Postgres launched.
 const migrationSql = readFileSync(
   new URL("./migrations/0297_heartbeat_context_paperclip_issue_index.sql", import.meta.url),
   "utf8",
@@ -141,7 +143,8 @@ describeBench("migration 0297 build at production scale", () => {
         shared_buffers: stats!.shared_buffers,
         seed_ms: seedMs,
         build_ms: buildMs,
-        parallel_workers_forced: parallel ? Number(parallel) : null,
+        // The configured ceiling, not measured participation: Postgres may launch fewer workers.
+        max_parallel_maintenance_workers_set: parallel ? Number(parallel) : null,
         inserts: writes.filter((w) => w.kind === "insert").length,
         updates: writes.filter((w) => w.kind === "update").length,
         max_insert_stall_ms: Math.max(0, ...writes.filter((w) => w.kind === "insert").map((w) => w.ms)),
