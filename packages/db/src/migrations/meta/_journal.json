@@ -2066,6 +2066,13 @@
       "when": 1793400000000,
       "tag": "0296_relabel_audience_copy_revisions",
       "breakpoints": true
+    },
+    {
+      "idx": 297,
+      "version": "7",
+      "when": 1795916029747,
+      "tag": "0297_heartbeat_context_paperclip_issue_index",
+      "breakpoints": true
     }
   ]
 }
