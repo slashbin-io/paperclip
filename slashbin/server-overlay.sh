@@ -36,6 +36,23 @@ SERVER_FILES=(
 
 out="${1:?usage: server-overlay.sh <out-dir>}"
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+
+# Every server file the fork changed must be overlaid: an unlisted one ships as the
+# published upstream module, so its patch silently never deploys (2026-12-03: the
+# ownership-lookup fix reached review without services/conversation-continuation.ts).
+# Tests and type declarations are not compiled into dist and are exempt.
+base="v$(sed -n 's/^VERSION="\(.*\)"$/\1/p' "$REPO_ROOT/slashbin/install.sh")"
+if ! git -C "$REPO_ROOT" rev-parse -q --verify "$base^{commit}" >/dev/null; then
+  git -C "$REPO_ROOT" fetch -q --depth 1 https://github.com/paperclipai/paperclip.git "refs/tags/$base:refs/tags/$base" \
+    || { echo "server-overlay: cannot fetch upstream $base to check overlay coverage" >&2; exit 1; }
+fi
+missing="$(git -C "$REPO_ROOT" diff --name-only "$base" -- server/src \
+  | grep -vE '(\.test\.ts|\.d\.ts)$|/__tests__/' | sed 's#^server/src/##' \
+  | grep -vxF -f <(printf '%s\n' "${SERVER_FILES[@]}") || true)"
+if [ -n "$missing" ]; then
+  { echo "server-overlay: changed from upstream $base but not in SERVER_FILES (add each, see PATCHES.md):"; echo "$missing"; } >&2
+  exit 1
+fi
 esbuild="$REPO_ROOT/node_modules/.bin/esbuild"
 [ -x "$esbuild" ] || { echo "esbuild missing: run pnpm install first" >&2; exit 1; }
 
