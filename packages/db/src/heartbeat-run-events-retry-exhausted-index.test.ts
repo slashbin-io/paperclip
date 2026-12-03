@@ -59,7 +59,10 @@ describePostgres("heartbeat_run_events retry-exhausted index (0299)", () => {
 
       // Peak resident memory of this backend (VmHWM) before and after the build, read from /proc.
       const [{ pid }] = await sql`SELECT pg_backend_pid() AS pid`;
-      const hwmKb = () => Number(/VmHWM:\s+(\d+) kB/.exec(readFileSync(`/proc/${pid}/status`, "utf8"))?.[1] ?? NaN);
+      const hwmKb = () => {
+        try { return Number(/VmHWM:\s+(\d+) kB/.exec(readFileSync(`/proc/${pid}/status`, "utf8"))?.[1] ?? NaN); }
+        catch { return NaN; } // no /proc off Linux; the memory bound is then not asserted
+      };
       const [{ mwm }] = await sql`SELECT current_setting('maintenance_work_mem') AS mwm`;
       const hwmBefore = hwmKb();
       const t0 = performance.now();
@@ -67,7 +70,7 @@ describePostgres("heartbeat_run_events retry-exhausted index (0299)", () => {
       const hwmAfter = hwmKb();
       console.log(`index build ms: ${(performance.now() - t0).toFixed(0)}; backend VmHWM ${hwmBefore} kB -> ${hwmAfter} kB; maintenance_work_mem ${mwm}`);
       // The build is capped by maintenance_work_mem; the partial index holds a handful of rows, so growth stays far below it.
-      if (Number.isFinite(hwmAfter)) expect(hwmAfter - hwmBefore).toBeLessThan(64 * 1024);
+      if (Number.isFinite(hwmAfter) && Number.isFinite(hwmBefore)) expect(hwmAfter - hwmBefore).toBeLessThan(64 * 1024);
       const [{ idxBytes }] = await sql`SELECT pg_relation_size('heartbeat_run_events_retry_exhausted_idx') AS "idxBytes"`;
       console.log(`index size bytes: ${idxBytes}`);
       await sql`ANALYZE heartbeat_run_events`;
