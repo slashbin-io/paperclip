@@ -4,7 +4,7 @@ import { claimedAdapterType, conversationRecoveryActionPredicate, getConversatio
 import { persistActivity } from "./activity-log.js";
 import { appendHeartbeatRunEvent } from "./heartbeat-run-events.js";
 import { logger } from "../middleware/logger.js";
-import { and, eq, inArray, isNull, not, or, sql } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, isNull, lte, not, or, sql } from "drizzle-orm";
 import {
   chatActions,
   environmentLeases,
@@ -313,6 +313,30 @@ export async function deliverReconciledExecutions(
   }
 }
 
+const FOLD_PAGE = 500;
+let foldCursor: string | null = null;
+/** Tests only: start the next sweep from the lowest id. */
+export function resetFoldCursorForTests() { foldCursor = null; }
+
+/** The next FOLD_PAGE fold candidates by id after the cursor, continuing from the start when the end is reached.
+ * Cheap columns only: the costly conversation EXISTS runs on this page alone. */
+async function nextFoldPage(db: Db): Promise<string[]> {
+  const outer = and(
+    eq(issueRecoveryActions.cause, "legacy_execution_requires_reconciliation"),
+    or(
+      inArray(issueRecoveryActions.status, ["active", "escalated"]),
+      sql`${issueRecoveryActions.evidence}->'automaticRecovery'->>'replay' = 'blocked'`,
+    ),
+  );
+  const page = (cursor: string | null, upTo: string | null, limit: number) =>
+    db.select({ id: issueRecoveryActions.id }).from(issueRecoveryActions)
+      .where(and(outer, cursor ? gt(issueRecoveryActions.id, cursor) : undefined, upTo ? lte(issueRecoveryActions.id, upTo) : undefined))
+      .orderBy(asc(issueRecoveryActions.id)).limit(limit);
+  const head = await page(foldCursor, null, FOLD_PAGE);
+  const wrapped = head.length < FOLD_PAGE && foldCursor ? await page(null, foldCursor, FOLD_PAGE - head.length) : [];
+  return [...head, ...wrapped].map(r => r.id);
+}
+
 /**
  * Failed execution is a system responsibility, not a user questionnaire. After
  * automatic recovery is ruled out, preserve evidence and stop without replay.
@@ -333,9 +357,21 @@ export async function settleUnrecoverableExecutions(
       sql`${issueRecoveryActions.evidence}->'automaticRecovery'->>'replay' = 'blocked'`,
     ),
   );
+  // Slashbin patch: the conversation EXISTS costs about 0.6 ms a row (a heartbeat_run_events probe per run), and
+  // historical holds that never fold stay in the outer filter forever (16,241 on prod, 0 foldable: 5.3 s a tick).
+  // Each tick checks only the next FOLD_PAGE ids after a process-local cursor, wrapping at the end, so every hold
+  // is still re-checked every few minutes while a tick's cost stays bounded.
+  const pageIds = await nextFoldPage(db);
   await db.transaction(async tx => {
-    const foldable = await tx.select().from(issueRecoveryActions).where(obsoleteConversationHold)
-      .limit(25).for("update", { skipLocked: true });
+    // In page order (cursor-relative, wrapped), so a full batch is the first 25 matches of this page.
+    const pageOrder = sql`array_position(ARRAY[${sql.join(pageIds.map(id => sql`${id}`), sql`, `)}]::uuid[], ${issueRecoveryActions.id})`;
+    const foldable = pageIds.length === 0 ? [] : await tx.select().from(issueRecoveryActions)
+      .where(and(inArray(issueRecoveryActions.id, pageIds), obsoleteConversationHold))
+      .orderBy(pageOrder).limit(25).for("update", { skipLocked: true });
+    // The cursor always moves forward. A full batch may leave matches later in the page, so the next page starts just
+    // after the batch's last row; matches the batch cannot fold (an owner still holds them) are passed, never re-read
+    // first, so a run of 25 owned holds cannot stall the sweep.
+    foldCursor = (foldable.length === 25 ? foldable.at(-1)?.id : pageIds.at(-1)) ?? null;
     for (const candidate of foldable) {
       if (await getConversationOwnershipBlocker(tx as unknown as Db, candidate.companyId, candidate.sourceIssueId)) continue;
       const [action] = await tx.update(issueRecoveryActions).set({
