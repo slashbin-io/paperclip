@@ -22,7 +22,7 @@ import {
   startEmbeddedPostgresTestDatabase,
 } from "../../../__tests__/helpers/embedded-postgres.js";
 import { createPostgresRunDispatchAdapter } from "./postgres.js";
-import { settleUnrecoverableExecutions } from "../../../services/execution-recovery-resolution.js";
+import { resetFoldCursorForTests, settleUnrecoverableExecutions } from "../../../services/execution-recovery-resolution.js";
 import { getExecutionBlocker } from "../../../services/execution-blocker.js";
 
 // Proves the DB-to-facts mapping this adapter owns for each state the two
@@ -857,32 +857,60 @@ describeEmbeddedPostgres("run-dispatch postgres adapter", () => {
     expect((await db.select().from(issues).where(eq(issues.id, issueId)))[0].status).toBe("blocked");
   });
 
-  it("folds a conversation hold behind more than a page of holds that never fold, within two ticks", async () => {
-    const { companyId, agentId } = await seedCompanyAndAgent();
-    const issueId = randomUUID(), previousRunId = randomUUID();
-    await seedIssue({ companyId, issueId, status: "blocked", assigneeAgentId: agentId });
-    await db.insert(heartbeatRuns).values({ id: previousRunId, companyId, agentId, status: "interrupted",
-      errorCode: "server_shutdown_interrupted", contextSnapshot: { issueId } });
-    await db.insert(heartbeatRunEvents).values({ companyId, agentId, runId: previousRunId,
-      seq: 1, eventType: "adapter.invoke", payload: { adapterType: "codex_local" } });
-    // 600 resolved historical holds whose run evidence is gone: they pass the cheap filter and never fold.
-    const staleIssues = Array.from({ length: 600 }, () => randomUUID());
+  // Fixed ids, so page order is known: the sweep pages by id.
+  const fixedId = (n: number) => `00000000-0000-4000-8000-${n.toString().padStart(12, "0")}`;
+  const lastId = "ffffffff-ffff-4fff-bfff-ffffffffffff";
+  async function seedNeverFoldingHolds(companyId: string, from: number, count: number) {
+    const ids = Array.from({ length: count }, (_, i) => fixedId(from + i));
+    const staleIssues = ids.map(() => randomUUID());
     await db.insert(issues).values(staleIssues.map(id => ({ id, companyId, title: "Historical", status: "done" })));
-    await db.insert(issueRecoveryActions).values(staleIssues.map(sourceIssueId => ({ companyId, sourceIssueId,
+    // Resolved historical holds whose run evidence is gone: they pass the cheap filter and never fold.
+    await db.insert(issueRecoveryActions).values(ids.map((id, i) => ({ id, companyId, sourceIssueId: staleIssues[i]!,
       kind: "active_run_watchdog", ownerType: "board", cause: "legacy_execution_requires_reconciliation", status: "resolved",
-      evidence: { runId: randomUUID(), automaticRecovery: { replay: "blocked" } }, fingerprint: sourceIssueId, nextAction: "Stopped." })));
-    const [action] = await db.insert(issueRecoveryActions).values({ companyId, sourceIssueId: issueId,
+      evidence: { runId: randomUUID(), automaticRecovery: { replay: "blocked" } }, fingerprint: id, nextAction: "Stopped." })));
+  }
+  async function seedConversationHold(companyId: string, agentId: string, id: string, owned: boolean) {
+    const issueId = randomUUID(), runId = randomUUID();
+    await seedIssue({ companyId, issueId, status: "blocked", assigneeAgentId: agentId });
+    // An owned run: its provider process (this test process) is still alive, so the hold must not fold.
+    await db.insert(heartbeatRuns).values({ id: runId, companyId, agentId, status: "interrupted",
+      errorCode: "server_shutdown_interrupted", contextSnapshot: { issueId }, processPid: owned ? process.pid : null });
+    await db.insert(heartbeatRunEvents).values({ companyId, agentId, runId,
+      seq: 1, eventType: "adapter.invoke", payload: { adapterType: "codex_local" } });
+    await db.insert(issueRecoveryActions).values({ id, companyId, sourceIssueId: issueId,
       kind: "active_run_watchdog", ownerType: "board", cause: "legacy_execution_requires_reconciliation", status: "resolved",
-      evidence: { runId: previousRunId, automaticRecovery: { replay: "blocked", actionOutcome: "unknown" } },
-      fingerprint: previousRunId, nextAction: "Automatic recovery stopped.",
-    }).returning();
+      evidence: { runId, automaticRecovery: { replay: "blocked", actionOutcome: "unknown" } },
+      fingerprint: runId, nextAction: "Automatic recovery stopped." });
+  }
+  const replayOf = async (id: string) => {
+    const [row] = await db.select().from(issueRecoveryActions).where(eq(issueRecoveryActions.id, id));
+    return (row!.evidence as { automaticRecovery?: { replay?: string } }).automaticRecovery?.replay;
+  };
+
+  it("folds a conversation hold on the second page on the second tick, not the first", async () => {
+    const { companyId, agentId } = await seedCompanyAndAgent();
+    await seedNeverFoldingHolds(companyId, 1, 600);
+    await seedConversationHold(companyId, agentId, lastId, false);
+    resetFoldCursorForTests();
     await settleUnrecoverableExecutions(db);
+    expect(await replayOf(lastId)).toBe("blocked");
     await settleUnrecoverableExecutions(db);
-    const [folded] = await db.select().from(issueRecoveryActions).where(eq(issueRecoveryActions.id, action!.id));
-    expect(folded.evidence.automaticRecovery).toMatchObject({ replay: "conversation_continuation" });
+    expect(await replayOf(lastId)).toBe("conversation_continuation");
     const stillBlocked = await db.select({ n: sql<number>`count(*)::int` }).from(issueRecoveryActions)
       .where(sql`${issueRecoveryActions.companyId} = ${companyId} and ${issueRecoveryActions.evidence}->'automaticRecovery'->>'replay' = 'blocked'`);
     expect(stillBlocked[0].n).toBe(600);
+  });
+
+  it("passes a full batch of owned conversation holds and folds a later one within three ticks", async () => {
+    const { companyId, agentId } = await seedCompanyAndAgent();
+    const owned = Array.from({ length: 25 }, (_, i) => fixedId(i + 1));
+    for (const id of owned) await seedConversationHold(companyId, agentId, id, true);
+    await seedNeverFoldingHolds(companyId, 26, 575);
+    await seedConversationHold(companyId, agentId, lastId, false);
+    resetFoldCursorForTests();
+    for (let tick = 0; tick < 3; tick++) await settleUnrecoverableExecutions(db);
+    expect(await replayOf(lastId)).toBe("conversation_continuation");
+    for (const id of owned) expect(await replayOf(id)).toBe("blocked");
   });
 
   it.each(["process", "http", null])("keeps a historical %s hold after switching to a conversation adapter", async historicalAdapter => {

@@ -315,6 +315,8 @@ export async function deliverReconciledExecutions(
 
 const FOLD_PAGE = 500;
 let foldCursor: string | null = null;
+/** Tests only: start the next sweep from the lowest id. */
+export function resetFoldCursorForTests() { foldCursor = null; }
 
 /** The next FOLD_PAGE fold candidates by id after the cursor, continuing from the start when the end is reached.
  * Cheap columns only: the costly conversation EXISTS runs on this page alone. */
@@ -361,11 +363,15 @@ export async function settleUnrecoverableExecutions(
   // is still re-checked every few minutes while a tick's cost stays bounded.
   const pageIds = await nextFoldPage(db);
   await db.transaction(async tx => {
+    // In page order (cursor-relative, wrapped), so a full batch is the first 25 matches of this page.
+    const pageOrder = sql`array_position(ARRAY[${sql.join(pageIds.map(id => sql`${id}`), sql`, `)}]::uuid[], ${issueRecoveryActions.id})`;
     const foldable = pageIds.length === 0 ? [] : await tx.select().from(issueRecoveryActions)
       .where(and(inArray(issueRecoveryActions.id, pageIds), obsoleteConversationHold))
-      .limit(25).for("update", { skipLocked: true });
-    // A full batch may leave foldable rows in this page; examine it again next tick (folded rows leave the filter).
-    if (foldable.length < 25) foldCursor = pageIds.at(-1) ?? null;
+      .orderBy(pageOrder).limit(25).for("update", { skipLocked: true });
+    // The cursor always moves forward. A full batch may leave matches later in the page, so the next page starts just
+    // after the batch's last row; matches the batch cannot fold (an owner still holds them) are passed, never re-read
+    // first, so a run of 25 owned holds cannot stall the sweep.
+    foldCursor = (foldable.length === 25 ? foldable.at(-1)?.id : pageIds.at(-1)) ?? null;
     for (const candidate of foldable) {
       if (await getConversationOwnershipBlocker(tx as unknown as Db, candidate.companyId, candidate.sourceIssueId)) continue;
       const [action] = await tx.update(issueRecoveryActions).set({
