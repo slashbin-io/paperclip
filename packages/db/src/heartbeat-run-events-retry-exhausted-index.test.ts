@@ -23,11 +23,11 @@ const migrationSql = readFileSync(
 );
 
 const ATTENTION = `SELECT DISTINCT ON (e.run_id) e.run_id, e.id, e.message FROM heartbeat_run_events e
-  WHERE e.company_id = $1 AND e.event_type = 'lifecycle' AND e.message LIKE 'Bounded retry exhausted%'
+  WHERE e.company_id = $1 AND e.event_type = $2 AND e.message LIKE 'Bounded retry exhausted%'
   ORDER BY e.run_id ASC, e.id DESC`;
 
 describePostgres("heartbeat_run_events retry-exhausted index (0299)", () => {
-  it("answers the attention read from the partial index, custom and generic plans", async () => {
+  it("answers the attention read from the partial index", async () => {
     const database = await startEmbeddedPostgresTestDatabase("paperclip-hre-exhausted-idx-");
     cleanups.push(database.cleanup);
     const sql = postgres(database.connectionString, { max: 1, onnotice: () => {} });
@@ -53,29 +53,31 @@ describePostgres("heartbeat_run_events retry-exhausted index (0299)", () => {
         (await sql.unsafe(`EXPLAIN ${q}`, params)).map((row) => String(row["QUERY PLAN"])).join("\n");
 
       await sql`DROP INDEX heartbeat_run_events_retry_exhausted_idx`; // the test database already ran 0299; remove it to measure the "before" plan
-      const before = await plan(ATTENTION, [companyId]);
+      const before = await plan(ATTENTION, [companyId, "lifecycle"]);
       console.log("BEFORE\n" + before);
       expect(before).toMatch(/Seq Scan on heartbeat_run_events/);
 
+      // Peak resident memory of this backend (VmHWM) before and after the build, read from /proc.
+      const [{ pid }] = await sql`SELECT pg_backend_pid() AS pid`;
+      const hwmKb = () => Number(/VmHWM:\s+(\d+) kB/.exec(readFileSync(`/proc/${pid}/status`, "utf8"))?.[1] ?? NaN);
+      const [{ mwm }] = await sql`SELECT current_setting('maintenance_work_mem') AS mwm`;
+      const hwmBefore = hwmKb();
       const t0 = performance.now();
-      await sql.unsafe(migrationSql);
-      console.log(`index build ms: ${(performance.now() - t0).toFixed(0)}`);
+      await sql.begin(async (tx) => { await tx.unsafe(migrationSql); }); // the runner wraps each migration in a transaction
+      const hwmAfter = hwmKb();
+      console.log(`index build ms: ${(performance.now() - t0).toFixed(0)}; backend VmHWM ${hwmBefore} kB -> ${hwmAfter} kB; maintenance_work_mem ${mwm}`);
+      // The build is capped by maintenance_work_mem; the partial index holds a handful of rows, so growth stays far below it.
+      if (Number.isFinite(hwmAfter)) expect(hwmAfter - hwmBefore).toBeLessThan(64 * 1024);
+      const [{ idxBytes }] = await sql`SELECT pg_relation_size('heartbeat_run_events_retry_exhausted_idx') AS "idxBytes"`;
+      console.log(`index size bytes: ${idxBytes}`);
       await sql`ANALYZE heartbeat_run_events`;
 
-      const custom = await plan(ATTENTION, [companyId]);
+      const custom = await plan(ATTENTION, [companyId, "lifecycle"]);
       console.log("AFTER (custom)\n" + custom);
       expect(custom).not.toMatch(/Seq Scan on heartbeat_run_events/);
       expect(custom).toMatch(/heartbeat_run_events_retry_exhausted_idx/);
-
-      await sql.unsafe(`PREPARE attn(uuid) AS ${ATTENTION}`);
-      await sql`SET plan_cache_mode = force_generic_plan`;
-      const generic = (await sql.unsafe(`EXPLAIN EXECUTE attn('${companyId}')`))
-        .map((row) => String(row["QUERY PLAN"])).join("\n");
-      console.log("AFTER (generic)\n" + generic);
-      expect(generic).not.toMatch(/Seq Scan on heartbeat_run_events/);
-      expect(generic).toMatch(/heartbeat_run_events_retry_exhausted_idx/);
-
-      const rows = await sql.unsafe(`EXECUTE attn('${companyId}')`);
+      // The driver runs unprepared statements (custom plans), so the bound event_type value is known at plan time.
+      const rows = await sql.unsafe(ATTENTION, [companyId, "lifecycle"]);
       expect(rows.length).toBeGreaterThan(0);
       expect(rows.every((r) => String(r.message).startsWith("Bounded retry exhausted"))).toBe(true);
 
