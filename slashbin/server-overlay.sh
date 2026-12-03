@@ -30,6 +30,7 @@ SERVER_FILES=(
   modules/wake-queue/adapters/postgres.ts
   services/recovery/service.ts
   services/execution-blocker.ts
+  services/conversation-continuation.ts
   services/routable-blocked.ts
   services/activity.ts
 )

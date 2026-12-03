@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, isNotNull, or, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { environmentLeases, heartbeatRunEvents, heartbeatRuns, issueRecoveryActions, type Db } from "@paperclipai/db";
 import { readProcessStartedAt } from "./hot-restart.js";
 
@@ -68,7 +68,8 @@ export function conversationRecoveryActionPredicate() {
     sql`exists (
       select 1 from ${heartbeatRuns}
       where ${heartbeatRuns.companyId} = ${issueRecoveryActions.companyId}
-        and ${heartbeatRuns.id}::text = ${issueRecoveryActions.evidence}->>'runId'
+        and ${heartbeatRuns.id} = case when ${issueRecoveryActions.evidence}->>'runId' ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+          then (${issueRecoveryActions.evidence}->>'runId')::uuid end
         and coalesce(${heartbeatRuns.nativeIssueId}::text, ${heartbeatRuns.contextSnapshot}->>'issueId') = ${issueRecoveryActions.sourceIssueId}::text
         and ${heartbeatRuns.runtimeMode} = 'legacy'
         and coalesce(${heartbeatRuns.resultJson}->>'workspaceRestoreFailure', '') <> 'restore_unsafe_archive'
@@ -94,6 +95,20 @@ function processMayBeAlive(pid: number): boolean {
   }
 }
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * The run belongs to the issue: native_issue_id when set, else context_snapshot.issueId.
+ * Same truth as coalesce(native_issue_id::text, context_snapshot->>'issueId') = issueId, split so
+ * each arm has an index (company_id, native_issue_id, id) and (company_id, (context_snapshot->>'issueId'), created_at).
+ * The coalesce form matched no index, so every call walked the company's terminal runs by status.
+ */
+export function runIssuePredicate(issueId: string) {
+  const viaSnapshot = and(isNull(heartbeatRuns.nativeIssueId), sql`${heartbeatRuns.contextSnapshot}->>'issueId' = ${issueId}`);
+  // A non-UUID id cannot equal a uuid column; casting it would throw, so only the snapshot arm can match.
+  return UUID_RE.test(issueId) ? or(eq(heartbeatRuns.nativeIssueId, issueId), viaSnapshot) : viaSnapshot;
+}
+
 /** A terminal conversation row does not prove that its execution authority ended.
  * Other adapters keep their existing bootstrap and ownership protocols.
  */
@@ -104,11 +119,21 @@ export async function getConversationOwnershipBlocker(db: Db, companyId: string,
       and (${environmentLeases.releasedAt} is null
         or ${environmentLeases.status} = 'pending_cleanup'
         or ${environmentLeases.cleanupStatus} = 'failed'))`;
-  const candidates = await db.select({ run: heartbeatRuns, activeLease }).from(heartbeatRuns)
+  // Only the five columns the loop reads: a full row detoasts context_snapshot (about 21 KB a run).
+  const candidates = await db.select({
+    run: {
+      id: heartbeatRuns.id,
+      agentId: heartbeatRuns.agentId,
+      processPid: heartbeatRuns.processPid,
+      processStartedAt: heartbeatRuns.processStartedAt,
+      processGroupId: heartbeatRuns.processGroupId,
+    },
+    activeLease,
+  }).from(heartbeatRuns)
     .where(and(
       eq(heartbeatRuns.companyId, companyId), eq(heartbeatRuns.runtimeMode, "legacy"),
       conversationRunPredicate(),
-      sql`coalesce(${heartbeatRuns.nativeIssueId}::text, ${heartbeatRuns.contextSnapshot}->>'issueId') = ${issueId}`,
+      runIssuePredicate(issueId),
       inArray(heartbeatRuns.status, ["failed", "timed_out", "interrupted", "cancelled"]),
       or(isNotNull(heartbeatRuns.processPid), isNotNull(heartbeatRuns.processGroupId), activeLease),
     )).orderBy(desc(heartbeatRuns.createdAt), desc(heartbeatRuns.id));
