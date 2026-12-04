@@ -34,6 +34,15 @@ export const activityLog = pgTable(
     ),
     runIdIdx: index("activity_log_run_id_idx").on(table.runId),
     entityIdx: index("activity_log_entity_type_id_idx").on(table.entityType, table.entityId),
+    // The issue list sorts by last activity, a per-issue MAX(created_at) over this table scoped by company.
+    // On entityIdx alone that MAX reads every activity row of every listed issue; ending the key in created_at
+    // lets Postgres answer it with one backward index probe per issue (migration 0300).
+    companyEntityCreatedIdx: index("activity_log_company_entity_created_idx").on(
+      table.companyId,
+      table.entityType,
+      table.entityId,
+      table.createdAt,
+    ),
     // The second arm of activity.forIssue's OR (project/skill rows created from an issue). Without it the OR
     // cannot use entityIdx and every issue activity read seq-scans the whole table (2026-11-29 prod EXPLAIN).
     // Partial on IS NOT NULL, not on action: drizzle binds the action values as parameters, and a generic plan

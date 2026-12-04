@@ -1,0 +1,3 @@
+SET LOCAL max_parallel_maintenance_workers = 0;
+-- paperclip:migration-safety-ignore large-create-index-not-concurrently: The migration runner wraps each migration in a transaction, so CONCURRENTLY is unavailable. The build scans activity_log once (prod 2026-12-03: 289.8k rows, 322 MB total) and holds inserts only for that scan, measured at production size by activity-log-company-entity-created-index-build.bench.test.ts (parallel build off, so no /dev/shm segments).
+CREATE INDEX IF NOT EXISTS "activity_log_company_entity_created_idx" ON "activity_log" USING btree ("company_id","entity_type","entity_id","created_at");
