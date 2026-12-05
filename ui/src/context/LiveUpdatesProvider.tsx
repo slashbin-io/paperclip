@@ -57,6 +57,9 @@ const RECONNECT_SUPPRESS_MS = 2000;
 const RUN_TOAST_MAX_AGE_MS = 5 * 60_000;
 const MAX_OBSERVED_RUN_OUTCOMES = 2000;
 const DISCONNECTED_POLL_INTERVAL_MS = 15_000;
+// Issue run panels are driven by heartbeat.run.* events; their poll is only a
+// backstop for an event that names neither the run nor the issue (a queued run).
+export const ISSUE_RUN_FALLBACK_POLL_MS = DISCONNECTED_POLL_INTERVAL_MS;
 const SOCKET_CONNECTING = 0;
 const SOCKET_OPEN = 1;
 const TERMINAL_RUN_STATUSES = new Set([
@@ -488,8 +491,10 @@ function invalidateVisibleIssueRunQueries(
 
   const runId = readString(payload.runId);
   const agentId = readString(payload.agentId);
+  const payloadIssueId = readString(payload.issueId);
   const matchesVisibleIssue =
     (runId !== null && context.runIds.has(runId)) ||
+    (payloadIssueId !== null && context.issueRefs.has(payloadIssueId)) ||
     (!!agentId &&
       !!context.assigneeAgentId &&
       agentId === context.assigneeAgentId);
