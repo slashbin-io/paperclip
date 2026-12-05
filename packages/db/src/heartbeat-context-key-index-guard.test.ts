@@ -28,6 +28,7 @@ const UNINDEXED_KEY_ALLOWLIST: Record<string, string> = {
   paperclipSecretRedactions: "Projection only, in the redaction lookup that is itself driven by the indexed issueId arms.",
   failureRetriesBeforeAiConnectionWait: "Projection only.",
   failureRetriesBeforeWorkspaceWait: "Projection only.",
+  nativeQuestionCancellation: "Filters only cancellable (queued/running) runs, a handful of rows the status indexes bound; read once per recovery tick.",
   aiConnection: "Filters only queued/running runs of one company (the status indexes bound that set to a handful of rows).",
 };
 
@@ -44,8 +45,18 @@ function walk(dir: string, out: string[] = []): string[] {
   return out;
 }
 
+// A key passed as a ${CONSTANT} bind: resolved through `const CONSTANT = "key"` in the same file. An unresolved
+// constant is reported under its own name, so it fails the guard instead of slipping past it.
+const PARAM_KEY_ACCESS = /(?:contextSnapshot\}?|context_snapshot)\s*(?:->>?|#>>?)\s*\$\{([A-Za-z0-9_.]+)\}/g;
+
 function keysIn(text: string): Set<string> {
-  return new Set([...text.matchAll(KEY_ACCESS)].map((match) => match[1]!));
+  const keys = new Set([...text.matchAll(KEY_ACCESS)].map((match) => match[1]!));
+  for (const match of text.matchAll(PARAM_KEY_ACCESS)) {
+    const name = match[1]!;
+    const literal = new RegExp(`const\\s+${name.replace(/\./g, "\\.")}\\s*=\\s*["']([A-Za-z0-9_]+)["']`).exec(text);
+    keys.add(literal ? literal[1]! : `\${${name}}`);
+  }
+  return keys;
 }
 
 const serverSrc = new URL("../../../server/src", import.meta.url).pathname;
