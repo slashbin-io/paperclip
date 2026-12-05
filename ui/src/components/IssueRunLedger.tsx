@@ -29,6 +29,7 @@ import { SourceResolvedFoldBadge } from "./SourceResolvedFoldBadge";
 import { ResponsibleUserDenialNotice } from "./ResponsibleUserDenialNotice";
 import { RunnerInspector } from "./RunnerInspector";
 import { agentsApi } from "../api/agents";
+import { ISSUE_RUN_FALLBACK_POLL_MS } from "../context/LiveUpdatesProvider";
 import {
   ProviderTraceStatusBadge,
   runRequestedProviderTrace,
@@ -454,14 +455,14 @@ export function IssueRunLedger({
     queryKey: queryKeys.issues.runs(issueId),
     queryFn: () => activityApi.runsForIssue(issueId),
     refetchInterval:
-      hasLiveRuns || issueStatus === "in_progress" ? 5000 : false,
+      hasLiveRuns || issueStatus === "in_progress" ? ISSUE_RUN_FALLBACK_POLL_MS : false,
     placeholderData: keepPreviousDataForSameQueryTail<RunForIssue[]>(issueId),
   });
   const { data: liveRuns } = useQuery({
     queryKey: queryKeys.issues.liveRuns(issueId),
     queryFn: () => heartbeatsApi.liveRunsForIssue(issueId),
     enabled: hasLiveRuns,
-    refetchInterval: 3000,
+    refetchInterval: ISSUE_RUN_FALLBACK_POLL_MS,
     placeholderData:
       keepPreviousDataForSameQueryTail<LiveRunForIssue[]>(issueId),
   });
@@ -469,7 +470,7 @@ export function IssueRunLedger({
     queryKey: queryKeys.issues.activeRun(issueId),
     queryFn: () => heartbeatsApi.activeRunForIssue(issueId),
     enabled: hasLiveRuns || issueStatus === "in_progress",
-    refetchInterval: hasLiveRuns ? false : 3000,
+    refetchInterval: hasLiveRuns ? false : ISSUE_RUN_FALLBACK_POLL_MS,
     placeholderData: keepPreviousDataForSameQueryTail<ActiveRunForIssue | null>(
       issueId,
     ),
