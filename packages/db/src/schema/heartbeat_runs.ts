@@ -169,5 +169,12 @@ export const heartbeatRuns = pgTable(
       sql`((${table.contextSnapshot} -> 'paperclipIssue') ->> 'id')`,
       table.createdAt.desc(),
     ),
+    // latestRecoveryActionRun: newest run for a recovery action. Without it every call scans the company's runs
+    // (prod 2026-12-04: median 2.4 s, about 24.8k rows removed by filter, 8 calls a minute).
+    companyCtxRecoveryActionCreatedIdx: index("heartbeat_runs_company_ctx_recovery_action_created_idx").on(
+      table.companyId,
+      sql`(${table.contextSnapshot} ->> 'recoveryActionId')`,
+      table.createdAt.desc(),
+    ),
   }),
 );

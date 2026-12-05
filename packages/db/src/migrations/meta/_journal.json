@@ -2094,6 +2094,13 @@
       "when": 1796344052875,
       "tag": "0300_activity_log_company_entity_created_index",
       "breakpoints": true
+    },
+    {
+      "idx": 301,
+      "version": "7",
+      "when": 1796498317305,
+      "tag": "0301_heartbeat_context_recovery_action_index",
+      "breakpoints": true
     }
   ]
 }

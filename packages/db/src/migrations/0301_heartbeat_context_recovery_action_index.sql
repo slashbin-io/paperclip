@@ -1,0 +1,3 @@
+SET LOCAL max_parallel_maintenance_workers = 0;
+-- paperclip:migration-safety-ignore large-create-index-not-concurrently: The migration runner wraps each migration in a transaction, so CONCURRENTLY is unavailable. The build scans heartbeat_runs once and holds writes only for that scan; the same table took the same plain build in 0297 (21.8k rows, 854 MB, measured by heartbeat-paperclip-issue-index-build.bench.test.ts). Parallel build is off, so no /dev/shm segments.
+CREATE INDEX IF NOT EXISTS "heartbeat_runs_company_ctx_recovery_action_created_idx" ON "heartbeat_runs" USING btree ("company_id",("context_snapshot" ->> 'recoveryActionId'),"created_at" DESC NULLS LAST);
