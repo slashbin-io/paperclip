@@ -1025,6 +1025,57 @@ describe("LiveUpdatesProvider issue invalidation", () => {
     expect(invalidated).toBe(false);
     expect(invalidations).toEqual([]);
   });
+
+  it("refreshes the visible issue's runs for a run by another agent that names the issue", () => {
+    const invalidations: unknown[] = [];
+    const queryClient = {
+      invalidateQueries: (input: unknown) => {
+        invalidations.push(input);
+      },
+      getQueryData: (key: unknown) => {
+        if (JSON.stringify(key) === JSON.stringify(queryKeys.issues.detail("PAP-759"))) {
+          return { id: "issue-1", identifier: "PAP-759", assigneeAgentId: "agent-1" };
+        }
+        return undefined;
+      },
+      setQueryData: vi.fn(),
+    };
+
+    const invalidated = __liveUpdatesTestUtils.invalidateVisibleIssueRunQueries(
+      queryClient as never,
+      "/PAP/issues/PAP-759",
+      { runId: "run-9", agentId: "agent-2", issueId: "issue-1", status: "running" },
+      { isForegrounded: true },
+    );
+
+    expect(invalidated).toBe(true);
+    expect(invalidations).toContainEqual({ queryKey: queryKeys.issues.liveRuns("PAP-759") });
+    expect(invalidations).toContainEqual({ queryKey: queryKeys.issues.activeRun("PAP-759") });
+  });
+
+  it("ignores a run by another agent that names a different issue", () => {
+    const invalidations: unknown[] = [];
+    const queryClient = {
+      invalidateQueries: (input: unknown) => {
+        invalidations.push(input);
+      },
+      getQueryData: (key: unknown) => {
+        if (JSON.stringify(key) === JSON.stringify(queryKeys.issues.detail("PAP-759"))) {
+          return { id: "issue-1", identifier: "PAP-759", assigneeAgentId: "agent-1" };
+        }
+        return undefined;
+      },
+      setQueryData: vi.fn(),
+    };
+
+    expect(__liveUpdatesTestUtils.invalidateVisibleIssueRunQueries(
+      queryClient as never,
+      "/PAP/issues/PAP-759",
+      { runId: "run-9", agentId: "agent-2", issueId: "issue-2", status: "running" },
+      { isForegrounded: true },
+    )).toBe(false);
+    expect(invalidations).toEqual([]);
+  });
 });
 
 describe("LiveUpdatesProvider visible issue comment hydration", () => {
