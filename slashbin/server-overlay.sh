@@ -19,7 +19,6 @@ SERVER_FILES=(
   slashbin/protected-cases.ts
   slashbin/git-source-ref.ts
   slashbin/document-publications.ts
-  slashbin/publication-sync-drainer.ts
   index.ts
   services/companies.ts
   routes/projects.ts
