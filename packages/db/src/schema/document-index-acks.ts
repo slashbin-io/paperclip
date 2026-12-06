@@ -3,8 +3,8 @@ import { pgTable, uuid, text, integer, timestamp, primaryKey, check } from "driz
 import { documents } from "./documents.js";
 
 // Slashbin patch (EM#642): the RAG index's last acknowledgement per document and
-// environment. Written only by server/src/slashbin/publication-sync-drainer.ts; pending
-// is computed from document_publications, never stored.
+// environment. Retired: its only writer, the document-sync drainer, was removed once MCS retired
+// POST /internal/document-sync (the direct-git cutover). Kept unread, not dropped.
 export const documentIndexAcks = pgTable(
   "document_index_acks",
   {
