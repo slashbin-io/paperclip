@@ -956,6 +956,18 @@ function buildStaleTargetResult(
   } as const;
 }
 
+function supersedeKeyOf(payload: unknown): string {
+  const key = (payload as { supersedeKey?: unknown } | null | undefined)?.supersedeKey;
+  return typeof key === "string" ? key : "";
+}
+
+// Only request_confirmation payloads carry a supersedeKey; a keyless ask matches
+// only keyless siblings, so callers that send no key keep today's grouping.
+function supersedeKeyMatches(kind: string, payload: unknown) {
+  if (kind !== "request_confirmation") return sql`true`;
+  return sql`coalesce(${issueThreadInteractions.payload}->>'supersedeKey', '') = ${supersedeKeyOf(payload)}`;
+}
+
 function buildSupersededByNewerRequestResult(replacementInteractionId: string) {
   return {
     version: 1,
@@ -3258,7 +3270,7 @@ export function issueThreadInteractionService(
       }> = [];
       for (const row of rows) {
         if (!row.createdByAgentId) continue;
-        const groupKey = `${row.companyId}:${row.issueId}:${row.kind}:${row.createdByAgentId}`;
+        const groupKey = `${row.companyId}:${row.issueId}:${row.kind}:${row.createdByAgentId}:${supersedeKeyOf(row.payload)}`;
         const newest = newestByGroup.get(groupKey);
         if (!newest) {
           newestByGroup.set(groupKey, row);
@@ -3693,7 +3705,7 @@ export function issueThreadInteractionService(
                 eq(issueThreadInteractions.createdByAgentId, actor.agentId),
                 eq(issueThreadInteractions.status, "pending"),
                 ne(issueThreadInteractions.id, row.id),
-
+                supersedeKeyMatches(data.kind, data.payload),
               ),
             )
             .returning();

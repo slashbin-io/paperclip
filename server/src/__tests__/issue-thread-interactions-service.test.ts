@@ -1994,6 +1994,54 @@ describeEmbeddedPostgres("issueThreadInteractionService", () => {
     expect(interactions.find((interaction) => interaction.id === otherKind.id)?.status).toBe("pending");
   });
 
+  it("scopes the sibling supersede and the boot sweep by payload.supersedeKey", async () => {
+    const { companyId, issueId } = await seedConfirmationIssue("Supersede key scoping");
+    const agentId = randomUUID();
+    await db.insert(agents).values({
+      id: agentId,
+      companyId,
+      name: "Keyed agent",
+      role: "engineer",
+      status: "active",
+      adapterType: "codex_local",
+      adapterConfig: {},
+      runtimeConfig: {},
+      permissions: {},
+    });
+    const ask = (key: string, supersedeKey?: string) =>
+      interactionsSvc.create({ id: issueId, companyId }, {
+        kind: "request_confirmation",
+        idempotencyKey: `keyed:${key}`,
+        payload: { version: 1, prompt: `Ask ${key}?`, ...(supersedeKey ? { supersedeKey } : {}) },
+      }, { agentId });
+    const statusOf = async (id: string) =>
+      (await interactionsSvc.listForIssue(issueId)).find((row) => row.id === id)?.status;
+
+    const grant = await ask("grant", "k-grant");
+    const plan = await ask("plan", "k-plan");
+    expect(await statusOf(grant.id)).toBe("pending");
+    expect(await statusOf(plan.id)).toBe("pending");
+
+    const planAgain = await ask("plan-again", "k-plan");
+    expect(await statusOf(plan.id)).toBe("expired");
+    expect(await statusOf(planAgain.id)).toBe("pending");
+    expect(await statusOf(grant.id)).toBe("pending");
+
+    // Keyless asks keep today's rule among themselves and never touch keyed ones.
+    const keylessOld = await ask("keyless-old");
+    const keylessNew = await ask("keyless-new");
+    expect(await statusOf(keylessOld.id)).toBe("expired");
+    expect(await statusOf(keylessNew.id)).toBe("pending");
+    expect(await statusOf(grant.id)).toBe("pending");
+    expect(await statusOf(planAgain.id)).toBe("pending");
+
+    // The boot sweep must not expire distinct keyed asks either.
+    await interactionsSvc.sweepSupersededPendingRequestConfirmations();
+    expect(await statusOf(grant.id)).toBe("pending");
+    expect(await statusOf(planAgain.id)).toBe("pending");
+    expect(await statusOf(keylessNew.id)).toBe("pending");
+  });
+
   it("supersedes an agent's own older pending ask_user_questions without crossing agent, kind, or issue", async () => {
     const { companyId, goalId, issueId } = await seedConfirmationIssue("Question supersedes older sibling");
     const otherIssueId = randomUUID();

@@ -2851,6 +2851,15 @@ function touchedByUserCondition(companyId: string, userId: string) {
           AND ${issueComments.companyId} = ${companyId}
           AND ${issueComments.authorUserId} = ${userId}
       )
+      OR EXISTS (
+        SELECT 1
+        FROM ${issueThreadInteractions}
+        WHERE ${issueThreadInteractions.issueId} = ${issues.id}
+          AND ${issueThreadInteractions.companyId} = ${companyId}
+          AND ${issueThreadInteractions.kind} = 'request_confirmation'
+          AND ${issueThreadInteractions.status} = 'pending'
+          AND ${issueThreadInteractions.addresseeUserId} = ${userId}
+      )
     )
   `;
 }
@@ -8066,6 +8075,23 @@ export function issueService(db: Db) {
       }
 
       const issueIds = withRuns.map((row) => row.id);
+      if (touchedByUserId) {
+        const [pendingAsks] = await db
+          .select({ n: sql<number>`count(distinct ${issueThreadInteractions.issueId})::int` })
+          .from(issueThreadInteractions)
+          .where(
+            and(
+              eq(issueThreadInteractions.companyId, companyId),
+              eq(issueThreadInteractions.kind, "request_confirmation"),
+              eq(issueThreadInteractions.status, "pending"),
+              eq(issueThreadInteractions.addresseeUserId, touchedByUserId),
+              inArray(issueThreadInteractions.issueId, issueIds),
+            ),
+          );
+        if ((pendingAsks?.n ?? 0) > 0) {
+          logger.info(`touched-by-user pending-asks=${pendingAsks!.n}`);
+        }
+      }
       const [
         statsRows,
         readRows,

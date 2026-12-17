@@ -757,16 +757,23 @@ export function interactionResolverAudience(
   };
 }
 
+function supersedeKeyOf(payload: unknown): string {
+  const key = (payload as { supersedeKey?: unknown } | null | undefined)?.supersedeKey;
+  return typeof key === "string" ? key : "";
+}
+
 function collapsePendingConfirmationsToNewest<T extends {
   id: string;
   issueId: string;
   kind: string;
   createdAt: Date;
+  payload?: unknown;
 }>(rows: T[]) {
+  const groupKeyOf = (row: T) => `${row.issueId}:${row.kind}:${supersedeKeyOf(row.payload)}`;
   const newestByGroup = new Map<string, T>();
   for (const row of rows) {
     if (row.kind !== "request_confirmation") continue;
-    const groupKey = `${row.issueId}:${row.kind}`;
+    const groupKey = groupKeyOf(row);
     const newest = newestByGroup.get(groupKey);
     if (
       !newest
@@ -779,7 +786,7 @@ function collapsePendingConfirmationsToNewest<T extends {
 
   return rows.filter((row) => (
     row.kind !== "request_confirmation"
-    || newestByGroup.get(`${row.issueId}:${row.kind}`)?.id === row.id
+    || newestByGroup.get(groupKeyOf(row))?.id === row.id
   ));
 }
 

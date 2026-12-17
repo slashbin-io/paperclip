@@ -1284,6 +1284,49 @@ describeEmbeddedPostgres("attention service", () => {
     expect(interactionIds).not.toContain(olderConfirmationId);
   });
 
+  it("keeps each distinct supersedeKey ask pending and collapses only identical repeats", async () => {
+    const { companyId, workerId } = await seedCompany("ATK");
+    const issueId = await insertIssue({
+      companyId,
+      identifier: "ATK-1",
+      title: "Distinct asks",
+      status: "in_review",
+      assigneeAgentId: workerId,
+    });
+    const ids = { grant: randomUUID(), planOld: randomUUID(), planNew: randomUUID(), keyless: randomUUID(), keylessNew: randomUUID() };
+    const row = (id: string, title: string, at: string, extra: Record<string, unknown>) => ({
+      id,
+      companyId,
+      issueId,
+      kind: "request_confirmation" as const,
+      status: "pending" as const,
+      continuationPolicy: "wake_assignee" as const,
+      createdByAgentId: workerId,
+      title,
+      payload: { version: 1, prompt: `${title}?`, ...extra },
+      createdAt: new Date(at),
+      updatedAt: new Date(at),
+    });
+    await db.insert(issueThreadInteractions).values([
+      row(ids.grant, "Grant", "2026-07-09T12:00:00.000Z", { supersedeKey: "k-grant" }),
+      row(ids.planOld, "Plan old", "2026-07-09T12:01:00.000Z", { supersedeKey: "k-plan" }),
+      row(ids.planNew, "Plan new", "2026-07-09T12:02:00.000Z", { supersedeKey: "k-plan" }),
+      row(ids.keyless, "Keyless old", "2026-07-09T12:03:00.000Z", {}),
+      row(ids.keylessNew, "Keyless new", "2026-07-09T12:04:00.000Z", {}),
+    ]);
+
+    const feed = await attentionService(db).list(companyId, { userId: "board-user" });
+    const shown = feed.items
+      .filter((item) => item.sourceKind === "issue_thread_interaction")
+      .map((item) => item.subject.id);
+
+    expect(shown).toContain(ids.grant);
+    expect(shown).toContain(ids.planNew);
+    expect(shown).toContain(ids.keylessNew);
+    expect(shown).not.toContain(ids.planOld);
+    expect(shown).not.toContain(ids.keyless);
+  });
+
   it("uses inbox_dismissals with attention-prefixed dedup keys and resurfaces newer activity", async () => {
     const { companyId } = await seedCompany("ATD");
     const approvalId = randomUUID();
