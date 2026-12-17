@@ -25,6 +25,9 @@ describe("em_steward agent key confinement", () => {
     [{ assigneeAgentId: "33333333-3333-4333-8333-333333333333" }],
     [{ assigneeUserId: "44444444-4444-4444-8444-444444444444" }],
     [{ status: "todo", assigneeAgentId: null, assigneeUserId: null }],
+    [{ blockedByIssueIds: [issueId] }],
+    [{ blockedByIssueIds: [], status: "todo" }],
+    [{ description: "new text" }],
   ])("allows PATCH of an issue with %j and no run", (body) => {
     expect(emStewardKeyDenial(req("PATCH", `/api/issues/${issueId}`, body), scope)).toBeNull();
     expect(emStewardKeyDenial(req("PATCH", `/api/issues/SLA-7471/?x=1`, body), scope)).toBeNull();
@@ -32,16 +35,16 @@ describe("em_steward agent key confinement", () => {
 
   it.each([
     [{ title: "x" }],
-    [{ description: "x" }],
-    [{ status: "done", description: "x" }],
+    [{ status: "done", title: "x" }],
+    [{ blockedByIssueIds: [], title: "x" }],
+    [{ description: "x", priority: "high" }],
     [{ comment: "closing" }],
     [{ priority: "high" }],
-    [{ blockedByIssueIds: [] }],
     [{ executionWorkspaceSettings: {} }],
     [["status"]],
     ["status"],
   ])("refuses PATCH of an issue with %j", (body) => {
-    expect(emStewardKeyDenial(req("PATCH", `/api/issues/${issueId}`, body), scope)).toMatch(/status or assignee/);
+    expect(emStewardKeyDenial(req("PATCH", `/api/issues/${issueId}`, body), scope)).toMatch(/may only change/);
   });
 
   it("allows create and comment with no run", () => {
@@ -50,6 +53,15 @@ describe("em_steward agent key confinement", () => {
     ).toBeNull();
     expect(emStewardKeyDenial(req("POST", `/api/issues/${issueId}/comments`, { body: "hi" }), scope)).toBeNull();
     expect(emStewardKeyDenial(req("POST", `/api/issues/${issueId}/comments/`), scope)).toBeNull();
+  });
+
+  it("allows opening and withdrawing an interaction with no run", () => {
+    expect(
+      emStewardKeyDenial(req("POST", `/api/issues/${issueId}/interactions`, { kind: "request_confirmation" }), scope),
+    ).toBeNull();
+    expect(
+      emStewardKeyDenial(req("POST", `/api/issues/${issueId}/interactions/abc/withdraw`, { reason: "r" }), scope),
+    ).toBeNull();
   });
 
   it.each([
@@ -64,6 +76,13 @@ describe("em_steward agent key confinement", () => {
     ["POST", `/api/issues/${issueId}/recovery-actions/resolve`],
     ["POST", `/api/issues/${issueId}/documents/plan/annotations/t/comments`],
     ["POST", `/api/issues/${issueId}/comments/abc`],
+    ["GET", `/api/issues/${issueId}/interactions`],
+    ["POST", `/api/issues/${issueId}/interactions/abc`],
+    ["POST", `/api/issues/${issueId}/interactions/abc/accept`],
+    ["POST", `/api/issues/${issueId}/interactions/abc/reject`],
+    ["POST", `/api/issues/${issueId}/interactions/abc/respond`],
+    ["POST", `/api/issues/${issueId}/interactions/abc/withdraw/extra`],
+    ["DELETE", `/api/issues/${issueId}/interactions/abc/withdraw`],
     ["PATCH", `/api/issues/${issueId}/comments/abc`],
     ["POST", `/api/companies/${companyId}/agents`],
     ["POST", `/api/companies/${companyId}/issues/extra`],
@@ -72,7 +91,7 @@ describe("em_steward agent key confinement", () => {
     ["PATCH", `/api/companies/${companyId}/issues`],
     ["POST", `/api/cases/c/documents/k/publish`],
   ])("refuses %s %s", (method, url) => {
-    expect(emStewardKeyDenial(req(method, url, { status: "done" }), scope)).toMatch(/status or assignee/);
+    expect(emStewardKeyDenial(req(method, url, { status: "done" }), scope)).toMatch(/may only change/);
   });
 
   it("leaves every other key scope alone", () => {
