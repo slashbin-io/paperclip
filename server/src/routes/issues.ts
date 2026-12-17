@@ -232,6 +232,7 @@ import {
   unprocessable,
 } from "../errors.js";
 import { privateJsonEtag } from "../middleware/private-json-etag.js";
+import { isRunlessEmSteward } from "../middleware/em-steward-key.js";
 import { creditedCommentAuthor, creditedCommentAuthorType } from "../middleware/comment-author.js";
 import { createRequestPromiseMemo } from "../lib/request-promise-memo.js";
 import {
@@ -3791,8 +3792,7 @@ export function issueRoutes(
     // middleware/em-steward-key.ts), so its update and comment skip the run cap.
     if (
       (kind === "comment" || kind === "update") &&
-      !req.actor.runId &&
-      req.actor.keyScope?.kind === "em_steward"
+      isRunlessEmSteward(req.actor)
     )
       return true;
     if (!req.actor.agentId || !req.actor.runId)
@@ -5242,7 +5242,7 @@ export function issueRoutes(
     // bounds what it may do (middleware/em-steward-key.ts), and company and
     // visibility boundaries were enforced just above. Without this it hit
     // requireAgentRunId (401) on an in_progress issue it is assigned.
-    if (!req.actor.runId && req.actor.keyScope?.kind === "em_steward") {
+    if (isRunlessEmSteward(req.actor)) {
       return true;
     }
     if (issue.assigneeAgentId === null) {
@@ -5862,8 +5862,7 @@ export function issueRoutes(
     }
     const actorAgentId = req.actor.agentId;
     // Slashbin patch: a run-less em_steward key has no run to attribute.
-    const stewardRunless =
-      !req.actor.runId && req.actor.keyScope?.kind === "em_steward";
+    const stewardRunless = isRunlessEmSteward(req.actor);
     if (
       !actorAgentId ||
       (!stewardRunless &&
@@ -15894,9 +15893,7 @@ export function issueRoutes(
       // Slashbin patch: an em_steward key has no run by design; its interaction
       // carries no source run (middleware/em-steward-key.ts bounds the key).
       const stewardRunless =
-        req.actor.type === "agent" &&
-        !req.actor.runId &&
-        req.actor.keyScope?.kind === "em_steward";
+        req.actor.type === "agent" && isRunlessEmSteward(req.actor);
       const agentSourceRunId =
         req.actor.type === "agent" && !stewardRunless
           ? requireAgentRunId(req, res)

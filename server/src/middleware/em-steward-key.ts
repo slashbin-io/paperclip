@@ -46,6 +46,14 @@ function patchBodyIsStatusOrAssigneeOnly(body: unknown): boolean {
   return Object.keys(body as Record<string, unknown>).every((key) => EM_STEWARD_PATCH_FIELDS.includes(key));
 }
 
+/** True for an em_steward key acting with no run (the key's designed shape). */
+export function isRunlessEmSteward(actor: {
+  runId?: string | null;
+  keyScope?: { kind?: string } | null;
+}): boolean {
+  return !actor.runId && actor.keyScope?.kind === "em_steward";
+}
+
 /** True when this request is one of the things an em_steward key may do. */
 export function emStewardKeyAllows(req: StewardRequest): boolean {
   const path = requestPath(req);
