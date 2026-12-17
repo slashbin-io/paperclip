@@ -204,17 +204,26 @@ export const commentOnlyAgentKeyScopeSchema = z.object({
   issueId: z.string().guid(),
 }).strict();
 
+// Slashbin patch: the Engineering Manager's run-independent writer. It may change
+// an issue's status and assignee, create issues and post comments, with no
+// heartbeat run, and nothing else (middleware/em-steward-key.ts).
+export const emStewardAgentKeyScopeSchema = z.object({
+  kind: z.literal("em_steward"),
+}).strict();
+
 export const agentApiKeyScopeSchema = z.union([
   standardAgentKeyScopeSchema,
   taskBridgeAgentKeyScopeSchema,
   skillTestAgentKeyScopeSchema,
   commentOnlyAgentKeyScopeSchema,
+  emStewardAgentKeyScopeSchema,
 ]);
 
 export type AgentApiKeyScope = z.infer<typeof agentApiKeyScopeSchema>;
 export type TaskBridgeAgentKeyScope = z.infer<typeof taskBridgeAgentKeyScopeSchema>;
 export type SkillTestAgentKeyScope = z.infer<typeof skillTestAgentKeyScopeSchema>;
 export type CommentOnlyAgentKeyScope = z.infer<typeof commentOnlyAgentKeyScopeSchema>;
+export type EmStewardAgentKeyScope = z.infer<typeof emStewardAgentKeyScopeSchema>;
 
 export function normalizeAgentApiKeyScope(value: unknown): AgentApiKeyScope {
   const parsed = agentApiKeyScopeSchema.safeParse(value);
