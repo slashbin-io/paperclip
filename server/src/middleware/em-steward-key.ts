@@ -6,7 +6,8 @@
 //         /api/issues/:id/interactions, /api/companies/:companyId/issues,
 //         /api/companies/:companyId/labels
 //   PATCH /api/issues/:id                changing only status / assigneeAgentId /
-//                                        assigneeUserId / labelIds
+//                                        assigneeUserId / labelIds /
+//                                        blockedByIssueIds / unblockDescriptor
 //   POST  /api/companies/:companyId/issues
 //   POST  /api/issues/:id/comments
 //   POST  /api/issues/:id/interactions   only with kind "request_confirmation"
@@ -22,6 +23,8 @@ export const EM_STEWARD_PATCH_FIELDS: readonly string[] = [
   "assigneeAgentId",
   "assigneeUserId",
   "labelIds",
+  "blockedByIssueIds",
+  "unblockDescriptor",
 ];
 
 type StewardRequest = Pick<Request, "method" | "originalUrl" | "url"> & { body?: unknown };
@@ -97,5 +100,5 @@ export function emStewardKeyDenial(
 ): string | null {
   if (scope?.kind !== "em_steward") return null;
   if (emStewardKeyAllows(req)) return null;
-  return "This agent key may only read the issue board routes it needs, change an issue's status, assignee or labels, create issues, post comments and open or withdraw confirmation interactions";
+  return "This agent key may only read the issue board routes it needs, change an issue's status, assignee, labels or blockers, create issues, post comments and open or withdraw confirmation interactions";
 }

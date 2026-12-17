@@ -32,6 +32,11 @@ describe("em_steward agent key confinement", () => {
     [{ labelIds: [uuid], status: "blocked" }],
     [{ labelIds: [], assigneeAgentId: uuid }],
     [{ labelIds: [uuid], assigneeUserId: "44444444-4444-4444-8444-444444444444" }],
+    [{ blockedByIssueIds: [] }],
+    [{ blockedByIssueIds: [issueId] }],
+    [{ unblockDescriptor: { kind: "agent", agentId: uuid } }],
+    [{ blockedByIssueIds: [issueId], unblockDescriptor: { kind: "agent", agentId: uuid } }],
+    [{ status: "blocked", blockedByIssueIds: [issueId], unblockDescriptor: null }],
   ])("allows PATCH of an issue with %j and no run", (body) => {
     expect(emStewardKeyDenial(req("PATCH", `/api/issues/${issueId}`, body), scope)).toBeNull();
     expect(emStewardKeyDenial(req("PATCH", `/api/issues/SLA-7471/?x=1`, body), scope)).toBeNull();
@@ -39,7 +44,7 @@ describe("em_steward agent key confinement", () => {
 
   // Every updateIssueSchema field outside status, assigneeAgentId, assigneeUserId and labelIds.
   const refusedPatchFields = [
-    "projectId", "projectWorkspaceId", "goalId", "parentId", "blockedByIssueIds", "unblockDescriptor",
+    "projectId", "projectWorkspaceId", "goalId", "parentId",
     "inheritExecutionWorkspaceFromIssueId", "title", "description", "workMode", "harnessKind", "priority",
     "reviewPolicy", "requestDepth", "billingCode", "assigneeAdapterOverrides", "executionPolicy",
     "executionWorkspaceId", "executionWorkspacePreference", "executionWorkspaceSettings", "watchdogDiscovery",
@@ -64,9 +69,9 @@ describe("em_steward agent key confinement", () => {
     [{ description: "" }],
     [{ description: null }],
     [{ description: "x", status: "todo" }],
-    [{ blockedByIssueIds: [] }],
-    [{ blockedByIssueIds: [issueId] }],
-    [{ blockedByIssueIds: [], status: "todo" }],
+    [{ title: "new title" }],
+    [{ title: "x", blockedByIssueIds: [issueId] }],
+    [{ description: "x", blockedByIssueIds: [issueId], unblockDescriptor: null }],
     [["status"]],
     ["status"],
   ])("refuses PATCH of an issue with %j", (body) => {
