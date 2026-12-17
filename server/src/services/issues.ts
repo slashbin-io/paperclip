@@ -2806,7 +2806,6 @@ const ISSUE_USER_PARTICIPATION_ACTIVITY_ACTIONS = [
   "issue.scheduled_retry_retry_now",
   "issue.successful_run_handoff_resolved",
   "issue.task_watchdog_fingerprint_reviewed",
-  "issue.thread_interaction_accepted",
   "issue.thread_interaction_answered",
   "issue.thread_interaction_cancelled",
   "issue.thread_interaction_created",
@@ -2843,6 +2842,10 @@ function touchedByUserCondition(companyId: string, userId: string) {
             ),
             sql`, `,
           )})
+          AND NOT (
+            ${activityLog.action} = 'issue.updated'
+            AND coalesce(${activityLog.details}->>'source', '') = 'request_confirmation_accept'
+          )
       )
       OR EXISTS (
         SELECT 1
@@ -2850,6 +2853,15 @@ function touchedByUserCondition(companyId: string, userId: string) {
         WHERE ${issueComments.issueId} = ${issues.id}
           AND ${issueComments.companyId} = ${companyId}
           AND ${issueComments.authorUserId} = ${userId}
+      )
+      OR EXISTS (
+        SELECT 1
+        FROM ${issueThreadInteractions}
+        WHERE ${issueThreadInteractions.issueId} = ${issues.id}
+          AND ${issueThreadInteractions.companyId} = ${companyId}
+          AND ${issueThreadInteractions.kind} = 'request_confirmation'
+          AND ${issueThreadInteractions.status} = 'pending'
+          AND ${issueThreadInteractions.addresseeUserId} = ${userId}
       )
     )
   `;
@@ -8066,6 +8078,23 @@ export function issueService(db: Db) {
       }
 
       const issueIds = withRuns.map((row) => row.id);
+      if (touchedByUserId) {
+        const [pendingAsks] = await db
+          .select({ n: sql<number>`count(distinct ${issueThreadInteractions.issueId})::int` })
+          .from(issueThreadInteractions)
+          .where(
+            and(
+              eq(issueThreadInteractions.companyId, companyId),
+              eq(issueThreadInteractions.kind, "request_confirmation"),
+              eq(issueThreadInteractions.status, "pending"),
+              eq(issueThreadInteractions.addresseeUserId, touchedByUserId),
+              inArray(issueThreadInteractions.issueId, issueIds),
+            ),
+          );
+        if ((pendingAsks?.n ?? 0) > 0) {
+          logger.info(`touched-by-user pending-asks=${pendingAsks!.n}`);
+        }
+      }
       const [
         statsRows,
         readRows,

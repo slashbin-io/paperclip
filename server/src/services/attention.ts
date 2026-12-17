@@ -762,11 +762,16 @@ function collapsePendingConfirmationsToNewest<T extends {
   issueId: string;
   kind: string;
   createdAt: Date;
+  payload?: unknown;
 }>(rows: T[]) {
+  const groupKeyOf = (row: T) => {
+    const key = (row.payload as { supersedeKey?: unknown } | null | undefined)?.supersedeKey;
+    return `${row.issueId}:${row.kind}:${typeof key === "string" ? key : ""}`;
+  };
   const newestByGroup = new Map<string, T>();
   for (const row of rows) {
     if (row.kind !== "request_confirmation") continue;
-    const groupKey = `${row.issueId}:${row.kind}`;
+    const groupKey = groupKeyOf(row);
     const newest = newestByGroup.get(groupKey);
     if (
       !newest
@@ -779,7 +784,7 @@ function collapsePendingConfirmationsToNewest<T extends {
 
   return rows.filter((row) => (
     row.kind !== "request_confirmation"
-    || newestByGroup.get(`${row.issueId}:${row.kind}`)?.id === row.id
+    || newestByGroup.get(groupKeyOf(row))?.id === row.id
   ));
 }
 

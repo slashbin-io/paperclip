@@ -638,6 +638,64 @@ describeEmbeddedPostgres("issueService.list participantAgentId", () => {
     ]);
   });
 
+  it("lists an agent-held card with a pending ask addressed to the user, and drops it once resolved", async () => {
+    const companyId = await seedAssignableAgentCompany();
+    const agentId = randomUUID();
+    await db.insert(agents).values(agentRow(companyId, { id: agentId, name: "Holder" }));
+    const askedId = randomUUID();
+    const quietId = randomUUID();
+    const otherUserId = randomUUID();
+    const userId = "board-user";
+    await db.insert(issues).values([
+      { id: askedId, companyId, title: "Approve V1", status: "in_review", priority: "medium", assigneeAgentId: agentId },
+      { id: quietId, companyId, title: "No ask", status: "in_progress", priority: "medium", assigneeAgentId: agentId },
+    ]);
+    const askRow = (issueId: string, addresseeUserId: string | null, status: "pending" | "accepted" | "expired") => ({
+      id: randomUUID(),
+      companyId,
+      issueId,
+      kind: "request_confirmation" as const,
+      status,
+      createdByAgentId: agentId,
+      addresseeUserId,
+      payload: { version: 1, prompt: "Approve?" },
+    });
+    const [pending] = await db.insert(issueThreadInteractions).values(askRow(askedId, userId, "pending")).returning();
+    // Other addressee, null addressee, and an expired ask on the quiet card never list it.
+    await db.insert(issueThreadInteractions).values([
+      askRow(quietId, otherUserId, "pending"),
+      askRow(quietId, null, "pending"),
+      askRow(quietId, userId, "expired"),
+    ]);
+
+    await expect(svc.list(companyId, { touchedByUserId: userId })).resolves.toEqual([
+      expect.objectContaining({ id: askedId }),
+    ]);
+
+    // Accepting writes this audit row (same shape as the accept route); it must not keep the card listed.
+    await db.update(issueThreadInteractions).set({ status: "accepted" }).where(eq(issueThreadInteractions.id, pending!.id));
+    await db.insert(activityLog).values({
+      companyId,
+      actorType: "user",
+      actorId: userId,
+      action: "issue.thread_interaction_accepted",
+      entityType: "issue",
+      entityId: askedId,
+      details: { interactionId: pending!.id, interactionKind: "request_confirmation", interactionStatus: "accepted" },
+    });
+    // The accept route also records the owner-authored continuation update; it is the same acceptance, not participation.
+    await db.insert(activityLog).values({
+      companyId,
+      actorType: "user",
+      actorId: userId,
+      action: "issue.updated",
+      entityType: "issue",
+      entityId: askedId,
+      details: { source: "request_confirmation_accept", interactionId: pending!.id, status: "todo" },
+    });
+    await expect(svc.list(companyId, { touchedByUserId: userId })).resolves.toEqual([]);
+  });
+
   function agentRow(companyId: string, input: {
     id: string;
     name: string;
