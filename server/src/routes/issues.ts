@@ -3786,6 +3786,15 @@ export function issueRoutes(
       req.actor.keyScope.issueId === issue.id
     )
       return true;
+    // Slashbin patch: an em_steward key has no run by design. What it may do is
+    // bounded by the key (status/assignee PATCH, create, comment;
+    // middleware/em-steward-key.ts), so its update and comment skip the run cap.
+    if (
+      (kind === "comment" || kind === "update") &&
+      !req.actor.runId &&
+      req.actor.keyScope?.kind === "em_steward"
+    )
+      return true;
     if (!req.actor.agentId || !req.actor.runId)
       throw crossIssueInfluenceRunContextError();
 

@@ -13,6 +13,7 @@ SERVER_FILES=(
   middleware/auth.ts
   middleware/comment-author.ts
   middleware/comment-only-key.ts
+  middleware/em-steward-key.ts
   routes/issues.ts
   routes/cases.ts
   routes/cases-schemas.ts

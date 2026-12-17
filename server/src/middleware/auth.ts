@@ -58,6 +58,7 @@ import { instanceSettingsService } from "../services/instance-settings.js";
 import { ensureHumanRoleDefaultGrants } from "../services/principal-access-compatibility.js";
 import { forbidden, unauthorized, unprocessable } from "../errors.js";
 import { COMMENT_ONLY_KEY_ROUTE_DENIED, commentOnlyKeyDenial } from "./comment-only-key.js";
+import { EM_STEWARD_KEY_ROUTE_DENIED, emStewardKeyDenial } from "./em-steward-key.js";
 import { nextCredited, resolveCommentAuthor } from "./comment-author.js";
 
 export { isCloudManagedInstance } from "../services/cloud-instance.js";
@@ -447,6 +448,11 @@ export function actorMiddleware(db: Db, opts: ActorMiddlewareOptions): RequestHa
         next(forbidden(commentOnlyDenied, { code: COMMENT_ONLY_KEY_ROUTE_DENIED }));
         return;
       }
+      const emStewardDenied = emStewardKeyDenial(req, req.actor.keyScope);
+      if (emStewardDenied) {
+        next(forbidden(emStewardDenied, { code: EM_STEWARD_KEY_ROUTE_DENIED }));
+        return;
+      }
       next();
       return;
     }
@@ -508,6 +514,11 @@ export function actorMiddleware(db: Db, opts: ActorMiddlewareOptions): RequestHa
     const commentOnlyDenied = commentOnlyKeyDenial(req, req.actor.keyScope);
     if (commentOnlyDenied) {
       next(forbidden(commentOnlyDenied, { code: COMMENT_ONLY_KEY_ROUTE_DENIED }));
+      return;
+    }
+    const emStewardDenied = emStewardKeyDenial(req, req.actor.keyScope);
+    if (emStewardDenied) {
+      next(forbidden(emStewardDenied, { code: EM_STEWARD_KEY_ROUTE_DENIED }));
       return;
     }
 
