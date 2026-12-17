@@ -2,11 +2,15 @@
 // Engineering Manager write the board with no heartbeat run, as itself and not as
 // a board user. It is confined here rather than in each route's own authorization,
 // which treats an unknown scope as a standard key. It may do exactly these things:
-//   PATCH /api/issues/:id                changing only status / assigneeAgentId / assigneeUserId /
-//                                        blockedByIssueIds / description
+//   GET   /api/agents/me, /api/issues/:id, /api/issues/:id/comments,
+//         /api/issues/:id/interactions, /api/companies/:companyId/issues,
+//         /api/companies/:companyId/labels
+//   PATCH /api/issues/:id                changing only status / assigneeAgentId /
+//                                        assigneeUserId / labelIds /
+//                                        blockedByIssueIds / unblockDescriptor
 //   POST  /api/companies/:companyId/issues
 //   POST  /api/issues/:id/comments
-//   POST  /api/issues/:id/interactions
+//   POST  /api/issues/:id/interactions   only with kind "request_confirmation"
 //   POST  /api/issues/:id/interactions/:interactionId/withdraw
 import type { Request } from "express";
 import type { AgentApiKeyScope } from "@paperclipai/shared";
@@ -18,8 +22,9 @@ export const EM_STEWARD_PATCH_FIELDS: readonly string[] = [
   "status",
   "assigneeAgentId",
   "assigneeUserId",
+  "labelIds",
   "blockedByIssueIds",
-  "description",
+  "unblockDescriptor",
 ];
 
 type StewardRequest = Pick<Request, "method" | "originalUrl" | "url"> & { body?: unknown };
@@ -39,6 +44,13 @@ const ISSUE_INTERACTION_WITHDRAW_PATH = new RegExp(
   "i",
 );
 const COMPANY_ISSUES_PATH = new RegExp(`^/api/companies/${SEGMENT}/issues$`, "i");
+const COMPANY_LABELS_PATH = new RegExp(`^/api/companies/${SEGMENT}/labels$`, "i");
+const AGENTS_ME_PATH = /^\/api\/agents\/me$/i;
+
+function interactionBodyIsRequestConfirmation(body: unknown): boolean {
+  if (typeof body !== "object" || body === null || Array.isArray(body)) return false;
+  return (body as Record<string, unknown>).kind === "request_confirmation";
+}
 
 function patchBodyIsStatusOrAssigneeOnly(body: unknown): boolean {
   if (body === undefined || body === null) return true;
@@ -57,6 +69,16 @@ export function isRunlessEmSteward(actor: {
 /** True when this request is one of the things an em_steward key may do. */
 export function emStewardKeyAllows(req: StewardRequest): boolean {
   const path = requestPath(req);
+  if (req.method === "GET") {
+    return (
+      AGENTS_ME_PATH.test(path) ||
+      ISSUE_PATH.test(path) ||
+      ISSUE_COMMENTS_PATH.test(path) ||
+      ISSUE_INTERACTIONS_PATH.test(path) ||
+      COMPANY_ISSUES_PATH.test(path) ||
+      COMPANY_LABELS_PATH.test(path)
+    );
+  }
   if (req.method === "PATCH") {
     return ISSUE_PATH.test(path) && patchBodyIsStatusOrAssigneeOnly(req.body);
   }
@@ -64,7 +86,7 @@ export function emStewardKeyAllows(req: StewardRequest): boolean {
     return (
       COMPANY_ISSUES_PATH.test(path) ||
       ISSUE_COMMENTS_PATH.test(path) ||
-      ISSUE_INTERACTIONS_PATH.test(path) ||
+      (ISSUE_INTERACTIONS_PATH.test(path) && interactionBodyIsRequestConfirmation(req.body)) ||
       ISSUE_INTERACTION_WITHDRAW_PATH.test(path)
     );
   }
@@ -78,5 +100,5 @@ export function emStewardKeyDenial(
 ): string | null {
   if (scope?.kind !== "em_steward") return null;
   if (emStewardKeyAllows(req)) return null;
-  return "This agent key may only change an issue's status, assignee, blockers or description, create issues, post comments and open or withdraw interactions";
+  return "This agent key may only read the issue board routes it needs, change an issue's status, assignee, labels or blockers, create issues, post comments and open or withdraw confirmation interactions";
 }
