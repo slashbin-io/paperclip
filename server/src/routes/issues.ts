@@ -5238,6 +5238,13 @@ export function issueRoutes(
         issueWriteDenialCodeForDecision(boundaryDecision),
       );
     }
+    // Slashbin patch: an em_steward key has no run by design; the key itself
+    // bounds what it may do (middleware/em-steward-key.ts), and company and
+    // visibility boundaries were enforced just above. Without this it hit
+    // requireAgentRunId (401) on an in_progress issue it is assigned.
+    if (!req.actor.runId && req.actor.keyScope?.kind === "em_steward") {
+      return true;
+    }
     if (issue.assigneeAgentId === null) {
       return true;
     }

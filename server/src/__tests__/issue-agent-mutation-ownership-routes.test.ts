@@ -1077,6 +1077,62 @@ describe("agent issue mutation checkout ownership", () => {
     expect(mockIssueService.addComment).not.toHaveBeenCalled();
   });
 
+  describe("em_steward key without a run on its own in_progress issue", () => {
+    const stewardActor = (overrides: Record<string, unknown> = {}) => ({
+      type: "agent",
+      agentId: ownerAgentId,
+      companyId,
+      source: "agent_key",
+      keyScope: { kind: "em_steward" },
+      // intentionally no runId
+      ...overrides,
+    });
+
+    it.each([
+      ["status", { status: "done" }],
+      ["assigneeAgentId", { assigneeAgentId: peerAgentId }],
+      ["assigneeUserId", { assigneeAgentId: null, assigneeUserId: "board-user-1" }],
+    ])("allows a %s PATCH", async (_name, body) => {
+      mockIssueService.getById.mockResolvedValue(
+        makeIssue({ status: "in_progress", assigneeAgentId: ownerAgentId }),
+      );
+      mockAgentService.resolveByReference.mockResolvedValue({
+        ambiguous: false,
+        agent: makeAgent(peerAgentId),
+      });
+      const res = await request(await createApp(stewardActor()))
+        .patch(`/api/issues/${issueId}`)
+        .send(body);
+      expect(res.status, JSON.stringify(res.body)).toBe(200);
+      expect(mockIssueService.update).toHaveBeenCalled();
+    });
+
+    it("still refuses the same PATCH from an agent key with no scope and no run (401)", async () => {
+      mockIssueService.getById.mockResolvedValue(
+        makeIssue({ status: "in_progress", assigneeAgentId: ownerAgentId }),
+      );
+      const res = await request(await createApp(stewardActor({ keyScope: undefined })))
+        .patch(`/api/issues/${issueId}`)
+        .send({ status: "done" });
+      expect(res.status).toBe(401);
+      expect(res.body.error).toBe("Agent run id required");
+      expect(mockIssueService.update).not.toHaveBeenCalled();
+    });
+
+    it("still refuses a steward key from another company", async () => {
+      mockIssueService.getById.mockResolvedValue(
+        makeIssue({ status: "in_progress", assigneeAgentId: ownerAgentId }),
+      );
+      const res = await request(
+        await createApp(stewardActor({ companyId: "99999999-9999-4999-8999-999999999999" })),
+      )
+        .patch(`/api/issues/${issueId}`)
+        .send({ status: "done" });
+      expect(res.status).toBeGreaterThanOrEqual(400);
+      expect(mockIssueService.update).not.toHaveBeenCalled();
+    });
+  });
+
   it("rejects the checked-out owner without a run id on attachment upload (401)", async () => {
     // Regression: an agent-authenticated client (e.g. the CLI's attachment:upload)
     // that fails to send X-Paperclip-Run-Id must be rejected — mutating your own
