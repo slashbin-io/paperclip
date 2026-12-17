@@ -683,6 +683,16 @@ describeEmbeddedPostgres("issueService.list participantAgentId", () => {
       entityId: askedId,
       details: { interactionId: pending!.id, interactionKind: "request_confirmation", interactionStatus: "accepted" },
     });
+    // The accept route also records the owner-authored continuation update; it is the same acceptance, not participation.
+    await db.insert(activityLog).values({
+      companyId,
+      actorType: "user",
+      actorId: userId,
+      action: "issue.updated",
+      entityType: "issue",
+      entityId: askedId,
+      details: { source: "request_confirmation_accept", interactionId: pending!.id, status: "todo" },
+    });
     await expect(svc.list(companyId, { touchedByUserId: userId })).resolves.toEqual([]);
   });
 

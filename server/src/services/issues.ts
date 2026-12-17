@@ -2842,6 +2842,10 @@ function touchedByUserCondition(companyId: string, userId: string) {
             ),
             sql`, `,
           )})
+          AND NOT (
+            ${activityLog.action} = 'issue.updated'
+            AND coalesce(${activityLog.details}->>'source', '') = 'request_confirmation_accept'
+          )
       )
       OR EXISTS (
         SELECT 1
