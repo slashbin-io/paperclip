@@ -672,7 +672,17 @@ describeEmbeddedPostgres("issueService.list participantAgentId", () => {
       expect.objectContaining({ id: askedId }),
     ]);
 
+    // Accepting writes this audit row (same shape as the accept route); it must not keep the card listed.
     await db.update(issueThreadInteractions).set({ status: "accepted" }).where(eq(issueThreadInteractions.id, pending!.id));
+    await db.insert(activityLog).values({
+      companyId,
+      actorType: "user",
+      actorId: userId,
+      action: "issue.thread_interaction_accepted",
+      entityType: "issue",
+      entityId: askedId,
+      details: { interactionId: pending!.id, interactionKind: "request_confirmation", interactionStatus: "accepted" },
+    });
     await expect(svc.list(companyId, { touchedByUserId: userId })).resolves.toEqual([]);
   });
 
