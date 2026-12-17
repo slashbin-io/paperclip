@@ -1092,6 +1092,9 @@ describe("agent issue mutation checkout ownership", () => {
       ["status", { status: "done" }],
       ["assigneeAgentId", { assigneeAgentId: peerAgentId }],
       ["assigneeUserId", { assigneeAgentId: null, assigneeUserId: "board-user-1" }],
+      ["blockedByIssueIds", { blockedByIssueIds: ["33333333-3333-4333-8333-333333333333"] }],
+      ["blockedByIssueIds with status", { status: "blocked", blockedByIssueIds: ["33333333-3333-4333-8333-333333333333"] }],
+      ["description", { description: "updated" }],
     ])("allows a %s PATCH", async (_name, body) => {
       mockIssueService.getById.mockResolvedValue(
         makeIssue({ status: "in_progress", assigneeAgentId: ownerAgentId }),

@@ -1051,6 +1051,62 @@ describe.sequential("issue thread interaction routes", () => {
     expect(mockHeartbeatService.wakeup).not.toHaveBeenCalled();
   });
 
+  describe("em_steward key without a run", () => {
+    const stewardActor = {
+      type: "agent",
+      agentId: CREATED_AGENT_ID,
+      companyId: "company-1",
+      source: "agent_key",
+      keyScope: { kind: "em_steward" },
+      // intentionally no runId
+    };
+
+    it("creates an interaction with no source run", async () => {
+      const app = await createApp(stewardActor);
+      const res = await request(app)
+        .post("/api/issues/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/interactions")
+        .send({
+          kind: "request_confirmation",
+          continuationPolicy: "none",
+          payload: { version: 1, prompt: "Proceed?" },
+        });
+      expect(res.status, JSON.stringify(res.body)).toBe(201);
+      expect(mockInteractionService.create).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ sourceRunId: null }),
+        expect.anything(),
+      );
+    });
+
+    it("withdraws an interaction it created", async () => {
+      mockIssueService.getById.mockResolvedValueOnce(createIssue({ status: "in_review", reviewPolicy: null }));
+      const app = await createApp(stewardActor);
+      const res = await request(app)
+        .post("/api/issues/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/interactions/interaction-withdraw/withdraw")
+        .send({ reason: "done" });
+      expect(res.status, JSON.stringify(res.body)).toBe(200);
+      expect(mockInteractionService.withdrawInteraction).toHaveBeenCalled();
+    });
+
+    it("still refuses the same create and withdraw from an unscoped agent key with no run", async () => {
+      const app = await createApp({ ...stewardActor, keyScope: undefined });
+      const created = await request(app)
+        .post("/api/issues/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/interactions")
+        .send({
+          kind: "request_confirmation",
+          continuationPolicy: "none",
+          payload: { version: 1, prompt: "Proceed?" },
+        });
+      expect(created.status).toBe(401);
+      const withdrawn = await request(app)
+        .post("/api/issues/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/interactions/interaction-withdraw/withdraw")
+        .send({});
+      expect(withdrawn.status).toBe(422);
+      expect(mockInteractionService.create).not.toHaveBeenCalled();
+      expect(mockInteractionService.withdrawInteraction).not.toHaveBeenCalled();
+    });
+  });
+
   it("rejects withdrawal by an unrelated agent", async () => {
     const app = await createApp({ type: "agent", agentId: "33333333-3333-4333-8333-333333333333", companyId: "company-1", runId: RUN_3 });
     const res = await request(app)

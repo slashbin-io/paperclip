@@ -5861,9 +5861,13 @@ export function issueRoutes(
       return true;
     }
     const actorAgentId = req.actor.agentId;
+    // Slashbin patch: a run-less em_steward key has no run to attribute.
+    const stewardRunless =
+      !req.actor.runId && req.actor.keyScope?.kind === "em_steward";
     if (
       !actorAgentId ||
-      (await assertAgentInteractionRunAttribution(req, res, issue)) === false
+      (!stewardRunless &&
+        (await assertAgentInteractionRunAttribution(req, res, issue)) === false)
     )
       return false;
     if (
@@ -15887,9 +15891,17 @@ export function issueRoutes(
       }
 
       const actor = getActorInfo(req);
+      // Slashbin patch: an em_steward key has no run by design; its interaction
+      // carries no source run (middleware/em-steward-key.ts bounds the key).
+      const stewardRunless =
+        req.actor.type === "agent" &&
+        !req.actor.runId &&
+        req.actor.keyScope?.kind === "em_steward";
       const agentSourceRunId =
-        req.actor.type === "agent" ? requireAgentRunId(req, res) : null;
-      if (req.actor.type === "agent" && !agentSourceRunId) return;
+        req.actor.type === "agent" && !stewardRunless
+          ? requireAgentRunId(req, res)
+          : null;
+      if (req.actor.type === "agent" && !stewardRunless && !agentSourceRunId) return;
       if (
         req.body.kind === "request_confirmation" &&
         req.body.addresseeAgentId &&

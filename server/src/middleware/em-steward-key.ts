@@ -1,10 +1,13 @@
 // Slashbin patch (slashbin/PATCHES.md): an `em_steward` agent key lets the
 // Engineering Manager write the board with no heartbeat run, as itself and not as
 // a board user. It is confined here rather than in each route's own authorization,
-// which treats an unknown scope as a standard key. It may do exactly three things:
-//   PATCH /api/issues/:id                changing only status / assigneeAgentId / assigneeUserId
+// which treats an unknown scope as a standard key. It may do exactly these things:
+//   PATCH /api/issues/:id                changing only status / assigneeAgentId / assigneeUserId /
+//                                        blockedByIssueIds / description
 //   POST  /api/companies/:companyId/issues
 //   POST  /api/issues/:id/comments
+//   POST  /api/issues/:id/interactions
+//   POST  /api/issues/:id/interactions/:interactionId/withdraw
 import type { Request } from "express";
 import type { AgentApiKeyScope } from "@paperclipai/shared";
 
@@ -15,6 +18,8 @@ export const EM_STEWARD_PATCH_FIELDS: readonly string[] = [
   "status",
   "assigneeAgentId",
   "assigneeUserId",
+  "blockedByIssueIds",
+  "description",
 ];
 
 type StewardRequest = Pick<Request, "method" | "originalUrl" | "url"> & { body?: unknown };
@@ -28,6 +33,11 @@ function requestPath(req: Pick<Request, "originalUrl" | "url">): string {
 const SEGMENT = "[^/]+";
 const ISSUE_PATH = new RegExp(`^/api/issues/${SEGMENT}$`, "i");
 const ISSUE_COMMENTS_PATH = new RegExp(`^/api/issues/${SEGMENT}/comments$`, "i");
+const ISSUE_INTERACTIONS_PATH = new RegExp(`^/api/issues/${SEGMENT}/interactions$`, "i");
+const ISSUE_INTERACTION_WITHDRAW_PATH = new RegExp(
+  `^/api/issues/${SEGMENT}/interactions/${SEGMENT}/withdraw$`,
+  "i",
+);
 const COMPANY_ISSUES_PATH = new RegExp(`^/api/companies/${SEGMENT}/issues$`, "i");
 
 function patchBodyIsStatusOrAssigneeOnly(body: unknown): boolean {
@@ -36,14 +46,19 @@ function patchBodyIsStatusOrAssigneeOnly(body: unknown): boolean {
   return Object.keys(body as Record<string, unknown>).every((key) => EM_STEWARD_PATCH_FIELDS.includes(key));
 }
 
-/** True when this request is one of the three things an em_steward key may do. */
+/** True when this request is one of the things an em_steward key may do. */
 export function emStewardKeyAllows(req: StewardRequest): boolean {
   const path = requestPath(req);
   if (req.method === "PATCH") {
     return ISSUE_PATH.test(path) && patchBodyIsStatusOrAssigneeOnly(req.body);
   }
   if (req.method === "POST") {
-    return COMPANY_ISSUES_PATH.test(path) || ISSUE_COMMENTS_PATH.test(path);
+    return (
+      COMPANY_ISSUES_PATH.test(path) ||
+      ISSUE_COMMENTS_PATH.test(path) ||
+      ISSUE_INTERACTIONS_PATH.test(path) ||
+      ISSUE_INTERACTION_WITHDRAW_PATH.test(path)
+    );
   }
   return false;
 }
@@ -55,5 +70,5 @@ export function emStewardKeyDenial(
 ): string | null {
   if (scope?.kind !== "em_steward") return null;
   if (emStewardKeyAllows(req)) return null;
-  return "This agent key may only change an issue's status or assignee, create issues and post comments";
+  return "This agent key may only change an issue's status, assignee, blockers or description, create issues, post comments and open or withdraw interactions";
 }
