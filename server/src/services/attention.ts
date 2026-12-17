@@ -757,11 +757,6 @@ export function interactionResolverAudience(
   };
 }
 
-function supersedeKeyOf(payload: unknown): string {
-  const key = (payload as { supersedeKey?: unknown } | null | undefined)?.supersedeKey;
-  return typeof key === "string" ? key : "";
-}
-
 function collapsePendingConfirmationsToNewest<T extends {
   id: string;
   issueId: string;
@@ -769,7 +764,10 @@ function collapsePendingConfirmationsToNewest<T extends {
   createdAt: Date;
   payload?: unknown;
 }>(rows: T[]) {
-  const groupKeyOf = (row: T) => `${row.issueId}:${row.kind}:${supersedeKeyOf(row.payload)}`;
+  const groupKeyOf = (row: T) => {
+    const key = (row.payload as { supersedeKey?: unknown } | null | undefined)?.supersedeKey;
+    return `${row.issueId}:${row.kind}:${typeof key === "string" ? key : ""}`;
+  };
   const newestByGroup = new Map<string, T>();
   for (const row of rows) {
     if (row.kind !== "request_confirmation") continue;
