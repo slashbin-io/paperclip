@@ -2143,6 +2143,37 @@ it("rehydrates a canonical runnerd terminal error into the Codex turn", () => {
   });
 });
 
+it.each([undefined, null])(
+  "keeps a runner-detected failure reason when the provider error is %s",
+  (error) => {
+    expect(
+      rehydrateRunnerdTurnNotification(
+        {
+          provider: "acpx",
+          providerTurnId: "provider-turn-1",
+          status: "failed",
+          providerTerminalObserved: false,
+          code: "acpx_provider_transport_failed",
+          message: "ACPX sidecar closed stdout",
+          ...(error === undefined ? {} : { error }),
+        },
+        "opened-thread-1",
+        "provider-turn-1",
+        "turn/completed",
+      ),
+    ).toMatchObject({
+      turn: {
+        id: "provider-turn-1",
+        status: "failed",
+        error: {
+          code: "acpx_provider_transport_failed",
+          message: "ACPX sidecar closed stdout",
+        },
+      },
+    });
+  },
+);
+
 it("preserves the provider identity on a late canonical terminal", () => {
   expect(
     rehydrateRunnerdTurnNotification(

@@ -37,6 +37,13 @@ SERVER_FILES=(
   services/activity.ts
 )
 
+# Paths under packages/paperclip-runner/src. The published server carries its own copy of
+# the runner's TypeScript build in dist/vendor/paperclip-runner and imports that copy, so a
+# patched file replaces it there. The Rust runner binary is not built here and stays as published.
+RUNNER_FILES=(
+  live/runnerd-codex-transport.ts
+)
+
 out="${1:?usage: server-overlay.sh <out-dir>}"
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 
@@ -56,6 +63,13 @@ if [ -n "$missing" ]; then
   { echo "server-overlay: changed from upstream $base but not in SERVER_FILES (add each, see PATCHES.md):"; echo "$missing"; } >&2
   exit 1
 fi
+runner_missing="$(git -C "$REPO_ROOT" diff --name-only "$base" -- packages/paperclip-runner \
+  | grep -vE '\.test\.ts$|\.d\.ts$|/__tests__/' | sed 's#^packages/paperclip-runner/src/##' \
+  | grep -vxF -f <(printf '%s\n' "${RUNNER_FILES[@]}") || true)"
+if [ -n "$runner_missing" ]; then
+  { echo "server-overlay: runner files changed from upstream $base but not in RUNNER_FILES (Rust and other non-src changes have no install path):"; echo "$runner_missing"; } >&2
+  exit 1
+fi
 esbuild="$REPO_ROOT/node_modules/.bin/esbuild"
 [ -x "$esbuild" ] || { echo "esbuild missing: run pnpm install first" >&2; exit 1; }
 
@@ -63,4 +77,11 @@ for f in "${SERVER_FILES[@]}"; do
   "$esbuild" "$REPO_ROOT/server/src/$f" --format=esm --platform=node --target=es2023 \
     --log-level=warning --outfile="$out/${f%.ts}.js"
 done
-echo "${SERVER_FILES[@]/%.ts/.js}" | tr ' ' '\n' > "$out/.slashbin-overlay"
+for f in "${RUNNER_FILES[@]}"; do
+  "$esbuild" "$REPO_ROOT/packages/paperclip-runner/src/$f" --format=esm --platform=node --target=es2023 \
+    --log-level=warning --outfile="$out/vendor/paperclip-runner/${f%.ts}.js"
+done
+{
+  printf '%s\n' "${SERVER_FILES[@]/%.ts/.js}"
+  printf 'vendor/paperclip-runner/%s\n' "${RUNNER_FILES[@]/%.ts/.js}"
+} > "$out/.slashbin-overlay"
