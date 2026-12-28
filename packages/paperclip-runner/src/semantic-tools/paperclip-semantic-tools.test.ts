@@ -28,15 +28,16 @@ describe("run-scoped semantic tool authority", () => {
     expect(redactPaperclipSemanticValue({ authorizationHeader: "abcdefghijkl", apiKeyProduction: "sensitivevalue", body: "Bearer abcdefghijkl" }))
       .toEqual({ authorizationHeader: PAPERCLIP_SEMANTIC_REDACTED, apiKeyProduction: PAPERCLIP_SEMANTIC_REDACTED, body: PAPERCLIP_SEMANTIC_REDACTED });
   });
-  it("preserves credential-related prose and metadata in diagnostic copies", () => {
-    const value = {
-      body: "Use a secret manager for credential handling and bearer authentication with bearer tokens.",
-      tokenBudget: 4000, tokenPolicy: "least privilege", credentialHandling: "harness",
-    };
-    expect(redactPaperclipSemanticValue(value)).toEqual(value);
-    expect(redactPaperclipSemanticValue({ credentials: { provider: "opaque-value" }, passwordValue: "opaque-value" }))
-      .toEqual({ credentials: PAPERCLIP_SEMANTIC_REDACTED, passwordValue: PAPERCLIP_SEMANTIC_REDACTED });
-    expect(redactPaperclipSemanticValue({ body: "Bearer opaque-credential-value" })).toEqual({ body: PAPERCLIP_SEMANTIC_REDACTED });
+  it.each([
+    "secretAccessKey", "SecretAccessKey", "secret_access_key", "SECRET_ACCESS_KEY", "secret-access-key",
+    "passwordText", "PasswordText", "password_text", "PASSWORD_TEXT", "password-text",
+  ])("masks %s in audit copies at every depth", (key) => {
+    const value = { [key]: "plaintext-value", nested: { [key]: "plaintext-value" }, list: [{ [key]: "plaintext-value" }] };
+    expect(redactPaperclipSemanticValue(value)).toEqual({
+      [key]: PAPERCLIP_SEMANTIC_REDACTED,
+      nested: { [key]: PAPERCLIP_SEMANTIC_REDACTED },
+      list: [{ [key]: PAPERCLIP_SEMANTIC_REDACTED }],
+    });
   });
 
   it("projects only bound and currently authorized actions", async () => {

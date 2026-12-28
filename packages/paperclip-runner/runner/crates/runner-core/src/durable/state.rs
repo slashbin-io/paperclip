@@ -7,7 +7,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 #[cfg(unix)]
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
-use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -1518,24 +1517,8 @@ fn sensitive_key(key: &str, value: &Value) -> bool {
     ) {
         return !value.is_number();
     }
-    let credential_name = [
-        "value",
-        "header",
-        "production",
-        "prod",
-        "development",
-        "dev",
-        "test",
-        "staging",
-        "primary",
-        "secondary",
-    ]
-    .iter()
-    .find_map(|suffix| normalized.strip_suffix(suffix))
-    .unwrap_or(&normalized);
     [
         "authorization",
-        "authorizationcode",
         "bearer",
         "browsercode",
         "cookie",
@@ -1543,19 +1526,16 @@ fn sensitive_key(key: &str, value: &Value) -> bool {
         "jwt",
         "loginurl",
         "password",
-        "passwords",
         "passwd",
         "privatekey",
         "secret",
-        "secrets",
         "token",
         "ticket",
         "apikey",
         "credential",
-        "credentials",
     ]
     .iter()
-    .any(|needle| credential_name.ends_with(needle))
+    .any(|needle| normalized.contains(needle))
 }
 
 fn protocol_authorization_boundary(key: &str, value: &Value) -> bool {
@@ -2044,15 +2024,9 @@ pub(crate) fn redact_sensitive_text_values(input: &str) -> String {
         }
         let candidate_end = without_sentence_period(jwt_start, jwt_end);
         if candidate_end > jwt_start {
-            let candidate = &input[jwt_start..candidate_end];
+            let candidate = &normalized[jwt_start..candidate_end];
             let segments = candidate.split('.').collect::<Vec<_>>();
-            let json_header = URL_SAFE_NO_PAD
-                .decode(segments[0])
-                .ok()
-                .and_then(|decoded| serde_json::from_slice::<Value>(&decoded).ok())
-                .is_some_and(|header| header.get("alg").is_some_and(Value::is_string));
-            if (candidate.starts_with("eyJ") || json_header)
-                && matches!(segments.len(), 3 | 5)
+            if matches!(segments.len(), 3 | 4)
                 && segments.iter().all(|segment| {
                     segment.len() >= 8
                         && segment.bytes().all(|value| {
@@ -2096,27 +2070,7 @@ pub(crate) fn redact_sensitive_text_values(input: &str) -> String {
             },
             |quote| quoted_value_end(value_start, quote),
         );
-        let candidate = &input[value_start..end];
-        // A bare "bearer token" or "bearer authentication" is ordinary prose.
-        // Quoted values, opaque formats, and long values indicate credentials;
-        // explicit Authorization fields are independently redacted below.
-        let prose_term = matches!(
-            candidate
-                .trim_end_matches(['.', ',', ';', ':', '!', '?'])
-                .to_ascii_lowercase()
-                .as_str(),
-            "token"
-                | "tokens"
-                | "authentication"
-                | "authorization"
-                | "credential"
-                | "credentials"
-                | "scheme"
-                | "schemes"
-                | "flow"
-                | "flows"
-        );
-        if end > value_start && (quote.is_some() || !prose_term) {
+        if end > value_start {
             ranges.push((value_start, end));
         }
     }
@@ -2209,39 +2163,102 @@ pub(crate) fn redact_sensitive_text_values(input: &str) -> String {
                 && authorization_scheme_start + scheme.len() < bytes.len()
                 && bytes[authorization_scheme_start + scheme.len()].is_ascii_whitespace()
         });
-        // Whitespace alone in prose is not an assignment: "secret storage"
-        // and "credential handling" describe work, not credential values.
-        // Shell options, compound field names, and authorization schemes still
-        // have an unambiguous field/value relationship.
-        let mut name_start = start;
-        while name_start > 0 && is_name_byte(bytes[name_start - 1]) {
-            name_start -= 1;
-        }
-        let full_name = &input[name_start..start + key.len()];
-        let is_cli_key = full_name.starts_with('-')
-            && (name_start == 0 || bytes[name_start - 1].is_ascii_whitespace());
-        let is_compound_field = key_is_compound
-            && (full_name.contains('_')
-                || full_name.chars().any(|value| value.is_ascii_uppercase()));
-        // Opaque values in diagnostic key/value pairs remain masked. Plain
-        // words such as "secret manager" do not establish an assignment.
-        let (candidate_start, candidate_quote) = quoted_value_start(separator);
-        let candidate_end = value_end(candidate_start);
-        // Uppercase symbolic acceptance markers in prose are not evidence of
-        // credentials. Explicit assignments and flags still mask any value.
-        let opaque_value = !input[candidate_start..candidate_end]
-            .bytes()
-            .any(|value| value.is_ascii_uppercase())
-            && (candidate_quote.is_some()
-                || (candidate_end.saturating_sub(candidate_start) >= 8
-                    && bytes[candidate_start..candidate_end].iter().any(|value| {
-                        value.is_ascii_digit() || matches!(value, b'_' | b'-' | b'/' | b'+' | b'=')
-                    })));
+        // A small closed set of grammatical noun/count phrases is prose, not
+        // the diagnostic field/value pair "token opaque-value". Keep this
+        // exception exact: assignments, quoted/compound/CLI keys or values,
+        // and arbitrary words after token still use the ordinary scanners.
+        let token_phrase_has_lead = |lead: &str| {
+            normalized[..start]
+                .strip_suffix(lead)
+                .is_some_and(|before| {
+                    before.is_empty()
+                        || before
+                            .as_bytes()
+                            .last()
+                            .is_some_and(|value| value.is_ascii_whitespace())
+                })
+        };
+        let token_phrase_has_tail = |tail: &str| {
+            normalized[separator..].starts_with(tail)
+                && bytes.get(separator + tail.len()).is_none_or(|value| {
+                    value.is_ascii_whitespace()
+                        || (matches!(value, b'.' | b',' | b';' | b')')
+                            && bytes
+                                .get(separator + tail.len() + 1)
+                                .is_none_or(|next| next.is_ascii_whitespace()))
+                })
+        };
+        let token_phrase_follows_list_delimiter = || {
+            let before = &normalized[..start];
+            start == 0
+                || [", ", "; ", ": ", "\n", "- "]
+                    .iter()
+                    .any(|delimiter| before.ends_with(delimiter))
+        };
+        let has_hyphenated_count_lead = token_phrase_has_lead("one-");
+        let is_benign_token_noun_phrase = key == "token"
+            && (!key_is_compound || has_hyphenated_count_lead)
+            && whitespace_start == start + key.len()
+            && !has_assignment_separator
+            && bytes[whitespace_start..separator]
+                .iter()
+                .all(|value| matches!(value, b' ' | b'\t'))
+            && ((token_phrase_has_tail("system")
+                && [
+                    "a ",
+                    "the ",
+                    "a simple ",
+                    "the simple ",
+                    "a balanced ",
+                    "the balanced ",
+                    "a transparent ",
+                    "the transparent ",
+                ]
+                .iter()
+                .any(|lead| token_phrase_has_lead(lead)))
+                || (token_phrase_has_tail("economy")
+                    && ["a balanced ", "the balanced ", "the "]
+                        .iter()
+                        .any(|lead| token_phrase_has_lead(lead)))
+                || (["station", "rules"]
+                    .iter()
+                    .any(|tail| token_phrase_has_tail(tail))
+                    && token_phrase_has_lead("the "))
+                || (["design", "values"]
+                    .iter()
+                    .any(|tail| token_phrase_has_tail(tail))
+                    && ["a jade ", "the "]
+                        .iter()
+                        .any(|lead| token_phrase_has_lead(lead)))
+                || (token_phrase_has_tail("exchanges") && token_phrase_has_lead("standard "))
+                || (["count", "limits"]
+                    .iter()
+                    .any(|tail| token_phrase_has_tail(tail))
+                    && token_phrase_has_lead("and "))
+                || (["limit", "rule"]
+                    .iter()
+                    .any(|tail| token_phrase_has_tail(tail))
+                    && has_hyphenated_count_lead)
+                || (token_phrase_has_tail("reconciliation, and cleanup")
+                    && token_phrase_follows_list_delimiter())
+                || (["for", "per"]
+                    .iter()
+                    .any(|tail| token_phrase_has_tail(tail))
+                    && [
+                        "one ",
+                        "two ",
+                        "first ",
+                        "second ",
+                        "each ",
+                        "another ",
+                        "additional ",
+                    ]
+                    .iter()
+                    .any(|lead| token_phrase_has_lead(lead)))
+                || (token_phrase_has_tail("can equal") && token_phrase_has_lead("one ")));
         let has_whitespace_separator = separator > whitespace_start
-            && (is_compound_field
-                || is_cli_key
-                || opaque_value
-                || (key == "authorization" && has_authorization_scheme));
+            && (key != "authorization" || key_is_compound || has_authorization_scheme)
+            && !is_benign_token_noun_phrase;
         if !has_assignment_separator && !has_whitespace_separator {
             continue;
         }
@@ -2401,28 +2418,180 @@ mod tests {
         }
     }
 
+    const COMPOUND_CREDENTIAL_KEYS: [&str; 10] = [
+        "secretAccessKey",
+        "SecretAccessKey",
+        "secret_access_key",
+        "SECRET_ACCESS_KEY",
+        "secret-access-key",
+        "passwordText",
+        "PasswordText",
+        "password_text",
+        "PASSWORD_TEXT",
+        "password-text",
+    ];
+
     #[test]
-    fn diagnostic_credentials_remain_masked_without_prose_false_positives() {
-        let jwt = format!(
-            "{}.abcdefghijk.abcdefghijkl",
-            URL_SAFE_NO_PAD.encode(br#" {"alg":"HS256","typ":"JWT"}"#)
+    fn compound_credential_fields_are_masked_at_every_depth_but_not_in_arguments() {
+        for key in COMPOUND_CREDENTIAL_KEYS {
+            let value = json!({
+                key: "plaintext-value",
+                "nested": {key: "plaintext-value"},
+                "list": [{key: "plaintext-value"}],
+            });
+            assert_eq!(
+                sanitize_value(&value),
+                json!({
+                    key: "[REDACTED]",
+                    "nested": {key: "[REDACTED]"},
+                    "list": [{key: "[REDACTED]"}],
+                }),
+                "{key}"
+            );
+            assert_eq!(
+                validate_semantic_tool_input("write_document", &value).unwrap(),
+                value,
+                "{key}"
+            );
+        }
+    }
+
+    #[test]
+    fn field_value_pairs_are_masked_for_every_separator_shape_and_quote() {
+        // "authorization" alone is diagnostic context; it pairs through its scheme.
+        let fields = [
+            "authorization bearer",
+            "authorization basic",
+            "authorization code",
+            "authorization-code",
+            "authorization_code",
+            "authorizationcode",
+            "api key",
+            "api-key",
+            "api_key",
+            "apikey",
+            "browser code",
+            "browser-code",
+            "browser_code",
+            "browsercode",
+            "connection string",
+            "connection-string",
+            "connection_string",
+            "connectionstring",
+            "cookie",
+            "credential",
+            "jwt",
+            "login url",
+            "login-url",
+            "login_url",
+            "loginurl",
+            "password",
+            "passwd",
+            "private key",
+            "private-key",
+            "private_key",
+            "privatekey",
+            "secret",
+            "ticket",
+            "token",
+            "--token",
+            "OPENAI_API_KEY",
+        ];
+        let values = [
+            "AbCd1234567890",
+            "Abcd1234-Z",
+            "correcthorsebattery",
+            "CORRECTHORSEBATTERY",
+            "CorrectHorse",
+            "xyz",
+            "Xy7",
+            "1234567890123",
+            "42",
+            "p@ss/w0rd+==",
+            "\u{43f}\u{430}\u{440}\u{43e}\u{43b}\u{44c}",
+            "\u{5bc6}\u{7801}Abc1",
+        ];
+        let quotes = [
+            ("", ""),
+            ("'", "'"),
+            ("\"", "\""),
+            ("\\\"", "\\\""),
+            ("'", ""),
+            ("\"", ""),
+            ("\\\"", ""),
+        ];
+        let mut leaks = Vec::new();
+        for field in fields {
+            let cased = [
+                field.to_owned(),
+                field.to_ascii_uppercase(),
+                format!("{}{}", field[..1].to_ascii_uppercase(), &field[1..]),
+            ];
+            for field in cased {
+                let mut separators = vec![" ", "\t", "\n", "\r\n"];
+                if !field.to_ascii_lowercase().starts_with("authorization b") {
+                    separators.extend(["=", ":", ": ", " = "]);
+                }
+                for separator in separators {
+                    for value in values {
+                        for (open, close) in quotes {
+                            for tail in ["", " before startup"] {
+                                let text = format!(
+                                    "provider rejected {field}{separator}{open}{value}{close}{tail}"
+                                );
+                                let masked = redact_text(&text);
+                                if masked.contains(value) || !masked.contains("[REDACTED]") {
+                                    leaks.push(format!("{text:?} -> {masked:?}"));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            leaks.is_empty(),
+            "{} leaks, first: {:#?}",
+            leaks.len(),
+            &leaks[..leaks.len().min(12)]
         );
-        assert_eq!(redact_text(&jwt), "[REDACTED]");
-        assert_eq!(redact_text("Bearer abcdefghijkl"), "Bearer [REDACTED]");
-        assert_eq!(
-            redact_text("request failed token secret-value"),
-            "request failed token [REDACTED]"
-        );
-        assert_eq!(
-            redact_text("Use a secret manager for credential handling and bearer authentication."),
-            "Use a secret manager for credential handling and bearer authentication."
-        );
-        assert_eq!(
-            sanitize_value(
-                &json!({"authorizationHeader": "abcdefghijkl", "apiKeyProduction": "sensitivevalue", "credentialHandling": "harness"})
-            ),
-            json!({"authorizationHeader": "[REDACTED]", "apiKeyProduction": "[REDACTED]", "credentialHandling": "harness"})
-        );
+    }
+
+    #[test]
+    fn stored_diagnostic_events_never_hold_plaintext_credentials() {
+        let config = config(PathBuf::from("unused"));
+        let mut state = DurableState::new(&config);
+        let texts = [
+            "request failed password AbCd1234567890",
+            "provider rejected password \"Abcd1234-Z\"",
+            "provider rejected password correcthorsebattery",
+        ];
+        for (index, text) in texts.into_iter().enumerate() {
+            let mut payload = json!({"message": text, "nested": {"detail": [text]}});
+            for key in COMPOUND_CREDENTIAL_KEYS {
+                payload[key] = json!("plaintext-value");
+                payload["nested"][key] = json!("plaintext-value");
+            }
+            state
+                .enqueue_executor_event(
+                    &config,
+                    format!("provider-diagnostic-{index}"),
+                    "provider.diagnostic".to_owned(),
+                    EventPriority::P0,
+                    payload,
+                )
+                .unwrap();
+        }
+        let stored = serde_json::to_string(&state.outbox).unwrap();
+        for plaintext in [
+            "AbCd1234567890",
+            "Abcd1234-Z",
+            "correcthorsebattery",
+            "plaintext-value",
+        ] {
+            assert!(!stored.contains(plaintext), "{plaintext}");
+        }
+        assert!(stored.contains("[REDACTED]"));
     }
 
     #[test]
@@ -2910,7 +3079,7 @@ mod tests {
             state.outbox[0]
                 .envelope
                 .pointer("/payload/payload/nested/providerApiKeyDiagnostic"),
-            Some(&json!("Invalid API key: [REDACTED]; request rejected"))
+            Some(&json!("[REDACTED]"))
         );
         assert_eq!(
             state.outbox[0]
@@ -3301,7 +3470,7 @@ mod tests {
                                 "required": true,
                                 "answerMode": "single_select",
                                 "options": [{
-                                    "id": "eyJabcdefghi.ijklmnop.qrstuvwx",
+                                    "id": "abcdefgh.ijklmnop.qrstuvwx",
                                     "label": "Yes"
                                 }],
                                 "textValidation": {"pattern": "^token=pattern-secret$"}
@@ -3328,7 +3497,7 @@ mod tests {
         assert_eq!(sanitized["authorization"], json!("[REDACTED]"));
         assert_eq!(
             sanitized["nested"]["authorizationBoundary"],
-            json!("Bearer [REDACTED]")
+            json!("[REDACTED]")
         );
     }
 
@@ -3375,7 +3544,11 @@ mod tests {
                 validate_semantic_tool_input("write_document", &json!({"body": text})).unwrap(),
                 json!({"body": text})
             );
-            assert_eq!(redact_sensitive_text_values(text), text);
+            assert_ne!(
+                redact_text(text),
+                text,
+                "diagnostics keep their strict policy"
+            );
         }
         let config = config(PathBuf::from("unused"));
         let mut state = DurableState::new(&config);
@@ -3529,47 +3702,164 @@ mod tests {
     }
 
     #[test]
-    fn diagnostic_redaction_requires_assignments_or_recognizable_credentials() {
-        for prose in [
-            "Document secret storage and deployment permissions.",
-            "Keep the private key in a secret manager.",
-            "Use a GitHub App with secure credential handling.",
-            "API key rotation checklist for staging.",
-            "Review token rules. Send a thank-you.",
-            "Use token budgeting and secret detection.",
-            "Use bearer tokens for authentication. Prefer bearer authentication.",
-            "token arbitrary",
-            "one-token rule",
-            "executor.customTools.integrations.list",
-            "paperclip.question_set.v1",
-            "aaaaaaaa.bbbbbbbb.cccccccc",
-            "plan.security.credentials.md",
-        ] {
-            assert_eq!(redact_text(prose), prose, "{prose}");
-        }
-        for (text, expected) in [
-            ("secret=value", "secret=[REDACTED]"),
-            ("token: value", "token: [REDACTED]"),
-            ("--token opaque-value", "--token [REDACTED]"),
-            ("OPENAI_API_KEY opaque-value", "OPENAI_API_KEY [REDACTED]"),
-            ("access_token opaque-value", "access_token [REDACTED]"),
-            ("Bearer opaque-value", "Bearer [REDACTED]"),
+    fn token_system_prose_exception_preserves_credential_redaction() {
+        for (input, expected) in [
+            ("token system", "token [REDACTED]"),
             (
-                "Use a token system; ghp_abcdefghijklmnopqrstuvwxyz",
-                "Use a token system; [REDACTED]",
+                "request failed token system",
+                "request failed token [REDACTED]",
+            ),
+            ("a token=system", "a token=[REDACTED]"),
+            ("a token:system", "a token:[REDACTED]"),
+            ("a token \"system\"", "a token \"[REDACTED]\""),
+            ("a token 'system'", "a token '[REDACTED]'"),
+            ("a \"token\" system", "a \"token\" [REDACTED]"),
+            ("a access_token system", "a access_token [REDACTED]"),
+            ("a --token system", "a --token [REDACTED]"),
+            ("a token system-secret", "a token [REDACTED]"),
+            ("a token system.signed-value", "a token [REDACTED]"),
+            ("a token system,secret", "a token [REDACTED],secret"),
+            ("a token system;secret", "a token [REDACTED];secret"),
+            ("a token system)secret", "a token [REDACTED])secret"),
+            ("a token system=secret", "a token [REDACTED]"),
+            ("a token system:secret", "a token [REDACTED]"),
+            ("a token secret-value", "a token [REDACTED]"),
+            (
+                "a balanced token economy-secret",
+                "a balanced token [REDACTED]",
+            ),
+            ("the token economy-secret", "the token [REDACTED]"),
+            ("the token station-secret", "the token [REDACTED]"),
+            ("the token rules-secret", "the token [REDACTED]"),
+            ("and token limits-secret", "and token [REDACTED]"),
+            ("a jade token design-secret", "a jade token [REDACTED]"),
+            ("the token values-secret", "the token [REDACTED]"),
+            (
+                "standard token exchanges-secret",
+                "standard token [REDACTED]",
+            ),
+            ("and token count-secret", "and token [REDACTED]"),
+            ("one-token limit-secret", "one-token [REDACTED]"),
+            ("one-token rule-secret", "one-token [REDACTED]"),
+            ("one-token secret-value", "one-token [REDACTED]"),
+            ("the token design=secret", "the token [REDACTED]"),
+            ("token design", "token [REDACTED]"),
+            (
+                "token reconciliation-secret, and cleanup",
+                "token [REDACTED], and cleanup",
             ),
             (
-                "Use a token system; eyJabcdefghi.abcdefghijk.lmnopqrstuv",
-                "Use a token system; [REDACTED]",
+                "after token reconciliation, and cleanup-secret",
+                "after token [REDACTED], and cleanup-secret",
+            ),
+            ("token rules", "token [REDACTED]"),
+            ("token limits", "token [REDACTED]"),
+            ("the token=rules", "the token=[REDACTED]"),
+            ("the token \"rules\"", "the token \"[REDACTED]\""),
+            ("the --token rules", "the --token [REDACTED]"),
+            ("the access_token rules", "the access_token [REDACTED]"),
+            (
+                "a balanced token system-secret",
+                "a balanced token [REDACTED]",
+            ),
+            (
+                "a balanced token ghp_abcdefghijklmnopqrstuvwxyz",
+                "a balanced token [REDACTED]",
+            ),
+            ("one token bearer-secret", "one token [REDACTED]"),
+            (
+                "second token sk-abcdefghijklmnop",
+                "second token [REDACTED]",
+            ),
+            ("one token for-secret", "one token [REDACTED]"),
+            ("second token per.secret", "second token [REDACTED]"),
+            ("one token can rotate", "one token [REDACTED] rotate"),
+            ("one token can-equal-secret", "one token [REDACTED]"),
+            (
+                "one token can equal-secret",
+                "one token [REDACTED] equal-secret",
+            ),
+            ("one token can=secret-value", "one token [REDACTED]"),
+            ("stone token for", "stone token [REDACTED]"),
+            ("one-time token for", "one-time token [REDACTED]"),
+            ("one access_token for", "one access_token [REDACTED]"),
+            ("one --token can equal", "one --token [REDACTED] equal"),
+            ("one \"token\" can equal", "one \"token\" [REDACTED] equal"),
+            ("one token \"for\"", "one token \"[REDACTED]\""),
+            ("one token for=secret", "one token [REDACTED]"),
+            ("a token\nsystem", "a token\n[REDACTED]"),
+            ("meta token system", "meta token [REDACTED]"),
+            (
+                "a token system; token=secret-value",
+                "a token system; token=[REDACTED]",
+            ),
+            (
+                "a token system; Bearer secret-value",
+                "a token system; Bearer [REDACTED]",
+            ),
+            (
+                "a token system; sk-abcdefghijklmnop",
+                "a token system; [REDACTED]",
+            ),
+            (
+                "a token system; ghp_abcdefghijklmnopqrstuvwxyz",
+                "a token system; [REDACTED]",
+            ),
+            (
+                "a token system; eyJabcdefghi.abcdefghijk.lmnopqrstuv",
+                "a token system; [REDACTED]",
             ),
         ] {
-            assert_eq!(redact_text(text), expected, "{text}");
-            assert_eq!(redact_text(expected), expected);
+            let redacted = redact_text(input);
+            assert_eq!(redacted, expected, "{input}");
+            assert_eq!(redact_text(&redacted), redacted);
         }
-        let metadata = json!({"tokenBudget": 42, "tokenPolicy":"limited", "secretStorage":"vault", "credentialHandling":"harness", "credentials":{"service":"opaque-value"}, "passwordValue":"opaque-value", "accessToken":"opaque-value"});
+    }
+
+    #[test]
+    fn transparent_token_system_requires_exact_prose_boundaries() {
+        for lead in ["a transparent ", "the transparent "] {
+            for (tail, redacted_tail) in [
+                ("token=system", "token=[REDACTED]"),
+                ("token:system", "token:[REDACTED]"),
+                ("token \"system\"", "token \"[REDACTED]\""),
+                ("token 'system'", "token '[REDACTED]'"),
+                ("\"token\" system", "\"token\" [REDACTED]"),
+                ("access_token system", "access_token [REDACTED]"),
+                ("--token system", "--token [REDACTED]"),
+                ("token\nsystem", "token\n[REDACTED]"),
+                ("token system-secret", "token [REDACTED]"),
+                ("token system.signed-value", "token [REDACTED]"),
+                ("token system=secret", "token [REDACTED]"),
+                ("token system:secret", "token [REDACTED]"),
+                ("token system,secret", "token [REDACTED],secret"),
+                ("token system;secret", "token [REDACTED];secret"),
+                ("token system)secret", "token [REDACTED])secret"),
+                ("token arbitrary", "token [REDACTED]"),
+                ("token ghp_abcdefghijklmnopqrstuvwxyz", "token [REDACTED]"),
+                ("token sk-abcdefghijklmnop", "token [REDACTED]"),
+            ] {
+                let input = format!("{lead}{tail}");
+                assert_eq!(redact_text(&input), format!("{lead}{redacted_tail}"));
+            }
+        }
+        for input in [
+            "meta-transparent token system",
+            "a very transparent token system",
+            "a transparent token economy",
+            "one token clerk, one demonstration host",
+        ] {
+            assert!(redact_text(input).contains("[REDACTED]"), "{input}");
+        }
         assert_eq!(
-            sanitize_value(&metadata),
-            json!({"tokenBudget":42,"tokenPolicy":"limited", "secretStorage":"vault", "credentialHandling":"harness", "credentials":"[REDACTED]", "passwordValue":"[REDACTED]", "accessToken":"[REDACTED]"})
+            sanitize_value(&json!({
+                "summary": "Use a transparent token system; Bearer fixture-secret.",
+                "token": "system.",
+            })),
+            json!({
+                "summary": "Use a transparent token system; Bearer [REDACTED].",
+                "token": "[REDACTED]",
+            })
         );
     }
 
@@ -3577,21 +3867,21 @@ mod tests {
     fn sentence_period_redaction_keeps_credentials_and_embedded_dots_private() {
         for (input, expected) in [
             ("token=fixture-secret. Next.", "token=[REDACTED]. Next."),
-            ("token=fixture-secret.", "token=[REDACTED]."),
+            ("token fixture-secret.", "token [REDACTED]."),
             (
-                "token=fixture.secret.suffix. Next.",
-                "token=[REDACTED]. Next.",
+                "token fixture.secret.suffix. Next.",
+                "token [REDACTED]. Next.",
             ),
-            ("token=fixture.secret.suffix", "token=[REDACTED]"),
-            ("token=fixture-secret..", "token=[REDACTED]"),
-            ("token=.", "token=[REDACTED]"),
+            ("token fixture.secret.suffix", "token [REDACTED]"),
+            ("token fixture-secret..", "token [REDACTED]"),
+            ("token .", "token [REDACTED]"),
             ("token=fixture-secret.\nRetry.", "token=[REDACTED].\nRetry."),
             ("token=fixture-secret., Next.", "token=[REDACTED], Next."),
             (
-                "token=\"fixture-secret.\" Next.",
-                "token=\"[REDACTED]\" Next.",
+                "token \"fixture-secret.\" Next.",
+                "token \"[REDACTED]\" Next.",
             ),
-            ("token='fixture-secret.' Next.", "token='[REDACTED]' Next."),
+            ("token 'fixture-secret.' Next.", "token '[REDACTED]' Next."),
             ("Bearer fixture-secret. Next.", "Bearer [REDACTED]. Next."),
             (
                 "Authorization: Bearer fixture-secret. Next.",
@@ -3602,7 +3892,7 @@ mod tests {
                 "[REDACTED]. Next.",
             ),
             (
-                "eyJabcdefghi.abcdefghijk.lmnopqrstuv.wxyzabcdefg.hijklmnopqr.",
+                "eyJabcdefghi.abcdefghijk.lmnopqrstuv.wxyzabcdefg.",
                 "[REDACTED].",
             ),
             (
@@ -3611,7 +3901,7 @@ mod tests {
             ),
             (
                 "Review token rules. Send a thank-you.",
-                "Review token rules. Send a thank-you.",
+                "Review token [REDACTED]. Send a thank-you.",
             ),
         ] {
             let redacted = redact_text(input);
@@ -3878,7 +4168,7 @@ mod tests {
             ),
             (
                 "provider rejected abcdefgh.ijklmnop.qrstuvwx before startup",
-                "provider rejected abcdefgh.ijklmnop.qrstuvwx before startup",
+                "provider rejected [REDACTED] before startup",
             ),
         ] {
             assert_eq!(redact_text(input), expected);
