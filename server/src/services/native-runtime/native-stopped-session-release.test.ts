@@ -262,4 +262,55 @@ const support = await getEmbeddedPostgresTestSupport();
     expect(await releasing(acpx.id)).toMatchObject({ released: 1 });
     expect(await alarms()).toMatchObject([{ status: "resolved" }]);
   });
+
+  it.each([
+    ["no refusals", false],
+    ["as many refusals as owners", true],
+  ])("does work in proportion to the runs, with %s", async (_name, withRefusals) => {
+    const rowsRead = async (size: number) => {
+      const owner = await company();
+      const runs = (values: (index: number) => Partial<typeof heartbeatRuns.$inferInsert>) =>
+        Array.from({ length: size }, (_, index) => ({
+          id: randomUUID(), ...owner, runtimeMode: "native", status: "failed",
+          nativeSessionId: randomUUID(), runnerInstanceId: RUNNER,
+          runnerProfileJson: { nativeExecutionInput: { provider: { kind: "acpx" } } }, ...values(index),
+        }));
+      // Every owner is outside the unprompted window and was released after the last refusal.
+      const owners = runs(() => ({ processPid: GONE, processGroupId: GONE, createdAt: ago(3000), finishedAt: ago(2900) }));
+      const refusals = withRefusals ? runs((index) => ({
+        errorCode: "native_session_cleanup_quarantined",
+        createdAt: ago(2800 - index / 10), finishedAt: ago(2800 - index / 10),
+      })) : [];
+      const rows = [...owners, ...refusals];
+      for (let i = 0; i < rows.length; i += 500) await db.insert(heartbeatRuns).values(rows.slice(i, i + 500));
+      for (let i = 0; i < owners.length; i += 500) {
+        await db.insert(heartbeatRunEvents).values(owners.slice(i, i + 500).map((run) => ({
+          companyId: owner.companyId, runId: run.id, agentId: owner.agentId, seq: 1,
+          eventType: STOPPED_SESSION_RELEASED_EVENT, createdAt: ago(1000),
+        })));
+      }
+      await db.execute(sql`ANALYZE heartbeat_runs, heartbeat_run_events`);
+      const read = await db.transaction(async (tx) => {
+        await tx.execute(sql`set local max_parallel_workers_per_gather = 0`);
+        // The counter also holds this connection's earlier inserts, so measure the difference.
+        const counted = async () => {
+          const [stats] = await tx.execute<{ rows: string }>(sql`
+            select sum(coalesce(seq_tup_read, 0) + coalesce(idx_tup_fetch, 0)) as rows from pg_stat_xact_user_tables
+            where relname in ('heartbeat_runs', 'heartbeat_run_events')`);
+          return Number(stats!.rows);
+        };
+        const before = await counted();
+        expect(await releaseStoppedNativeSessions(tx as unknown as typeof db, now, { since, verifyStoppedSession: unproven }))
+          .toEqual({ scanned: 0, released: 0, alarmed: 0 });
+        return (await counted()) - before;
+      });
+      await db.execute(sql`TRUNCATE companies, environments CASCADE`);
+      return read;
+    };
+    const work = [await rowsRead(500), await rowsRead(1000), await rowsRead(2000)];
+    console.info(`rows read for 500, 1000 and 2000 owners (${_name}): ${work.join(", ")}`);
+    expect(work[0]).toBeGreaterThanOrEqual(500);
+    expect(work[1]! / work[0]!).toBeLessThan(2.5);
+    expect(work[2]! / work[1]!).toBeLessThan(2.5);
+  }, 60_000);
 });

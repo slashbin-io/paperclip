@@ -82,7 +82,7 @@ export async function releaseStoppedNativeSessions(
   },
 ) {
   const since = options.since ?? processStartedAt();
-  const refused = refusedSinceRelease(since);
+  const refused = refusedSinceRelease(await newestRefusals(db, since));
   const due = and(possibleOwner(since), or(refused, and(
     sql`${releasedAt} is null`,
     lte(heartbeatRuns.finishedAt, new Date(now.getTime() - SETTLE_MS)),
@@ -126,6 +126,8 @@ export async function releaseStoppedNativeSessions(
     kind: sql<string | null>`${providerKindSql}`,
   }).from(heartbeatRuns).where(and(isRefusal(since), isNotNull(heartbeatRuns.nativeIssueId)))
     .orderBy(heartbeatRuns.companyId, providerKindSql, desc(heartbeatRuns.finishedAt));
+  // Read again: a run refused while this sweep was proving owners still counts as locked.
+  const stillRefused = refusedSinceRelease(await newestRefusals(db, since));
   for (const companyId of new Set(refusals.map((refusal) => refusal.companyId))) {
     try {
       const locked: { refusal: Refusal; owners: string[] }[] = [];
@@ -136,7 +138,7 @@ export async function releaseStoppedNativeSessions(
           refusal.kind === null ? undefined : sql`${providerKindSql} = ${refusal.kind}`,
         );
         const pending = await db.select({ id: heartbeatRuns.id }).from(heartbeatRuns)
-          .where(and(blocking, refused)).orderBy(asc(heartbeatRuns.finishedAt)).limit(BATCH);
+          .where(and(blocking, stillRefused)).orderBy(asc(heartbeatRuns.finishedAt)).limit(BATCH);
         const owners = [...pending, ...releasedAgain.filter((run) => run.companyId === companyId &&
           (refusal.kind === null || providerKind(run) === refusal.kind))].map((run) => run.id);
         const known = owners.length > 0 ||
@@ -184,20 +186,40 @@ function possibleOwner(since: Date) {
 }
 
 /**
+ * The newest refusals of each company and provider, keyed by company. Only the
+ * newest can matter to an owner, and two are kept because a run never refuses
+ * itself. Reading them once keeps a sweep linear in the number of runs.
+ */
+async function newestRefusals(db: Db, since: Date): Promise<string> {
+  const newest = db.select({
+    id: sql`${heartbeatRuns.id}`.as("id"),
+    companyId: sql`${heartbeatRuns.companyId}`.as("refusal_company"),
+    finishedAt: sql`${heartbeatRuns.finishedAt}`.as("refusal_finished_at"),
+    kind: sql`${providerKindSql}`.as("kind"),
+    position: sql<number>`row_number() over (
+      partition by ${heartbeatRuns.companyId}, ${providerKindSql} order by ${heartbeatRuns.finishedAt} desc)`.as("position"),
+  }).from(heartbeatRuns).where(isRefusal(since)).as("newest");
+  const rows = await db.select({
+    companyId: sql<string>`${newest.companyId}`,
+    // Built in SQL so timestamps keep their microseconds.
+    refusals: sql<unknown[]>`jsonb_agg(jsonb_build_object(
+      'id', ${newest.id}, 'finished_at', ${newest.finishedAt}, 'kind', ${newest.kind}))`,
+  }).from(newest).where(lte(newest.position, 2)).groupBy(newest.companyId);
+  return JSON.stringify(Object.fromEntries(rows.map((row) => [row.companyId, row.refusals])));
+}
+
+/**
  * A later run was refused by this run's lock and nothing has released it since.
  * The runner locks a whole company and provider, not one agent or task.
  */
-function refusedSinceRelease(since: Date) {
+function refusedSinceRelease(refusalsByCompany: string) {
   return sql`exists (
-    select 1 from heartbeat_runs refusal
-    where refusal.company_id = "heartbeat_runs"."company_id" and refusal.id <> "heartbeat_runs"."id"
-      and refusal.runtime_mode = 'native' and refusal.error_code = ${REFUSED}
-      and refusal.status in ${STOPPED_STATUSES}
-      and refusal.finished_at >= ${since.toISOString()}::timestamptz
+    select 1 from jsonb_to_recordset(${refusalsByCompany}::text::jsonb -> "heartbeat_runs"."company_id"::text)
+      as refusal(id uuid, finished_at timestamptz, kind text)
+    where refusal.id <> "heartbeat_runs"."id"
       and refusal.finished_at >= "heartbeat_runs"."created_at"
       and refusal.finished_at > coalesce(${releasedAt}, '-infinity'::timestamptz)
-      and coalesce(refusal.runner_profile_json #>> '{nativeExecutionInput,provider,kind}', ${providerKindSql})
-        is not distinct from ${providerKindSql})`;
+      and coalesce(refusal.kind, ${providerKindSql}) is not distinct from ${providerKindSql})`;
 }
 
 async function latestAlarm(db: Db, companyId: string) {
