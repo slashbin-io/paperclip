@@ -13,7 +13,7 @@ import {
   completeTerminatedLocalNativeSessionCleanup, executeNativeSession,
 } from "../../vendor/paperclip-runner/index.js";
 import {
-  releaseStoppedNativeSessions, STOPPED_SESSION_ALARM_CAUSE, STOPPED_SESSION_RELEASED_EVENT,
+  newestRefusals, readRefusals, releaseStoppedNativeSessions, STOPPED_SESSION_ALARM_CAUSE, STOPPED_SESSION_RELEASED_EVENT,
 } from "./native-stopped-session-release.js";
 
 const GONE = 99_999_999;
@@ -313,4 +313,29 @@ const support = await getEmbeddedPostgresTestSupport();
     expect(work[1]! / work[0]!).toBeLessThan(2.5);
     expect(work[2]! / work[1]!).toBeLessThan(2.5);
   }, 60_000);
+
+  it("reads the refusals without sorting them", async () => {
+    const plan = JSON.stringify(await db.execute(
+      sql`EXPLAIN (ANALYZE, FORMAT JSON) ${readRefusals(db, since).getSQL()}`));
+    expect(plan).toContain("Actual Rows");
+    expect(plan).not.toMatch(/Sort|WindowAgg/);
+  });
+
+  it("finds the newest refusals with a fixed number of comparisons each", () => {
+    const compared = (size: number) => {
+      let reads = 0;
+      const rows = Array.from({ length: size }, (_, index) => ({
+        id: String(index), companyId: "company", agentId: "agent", nativeIssueId: index % 2 ? "task" : null,
+        finishedAt: null, kind: "acpx",
+        get at() { reads += 1; return String((index * 7919) % size).padStart(9, "0"); },
+      }));
+      const kept = newestRefusals(rows).get("company")!.get("acpx")!;
+      const used = reads;
+      const order = rows.map((row) => row.at).sort().reverse();
+      expect(kept.two.map((row) => row.at)).toEqual(order.slice(0, 2));
+      expect(kept.withTask!.at).toBe(rows.filter((row) => row.nativeIssueId).map((row) => row.at).sort().at(-1));
+      return used;
+    };
+    for (const size of [500, 1000, 2000, 20_000]) expect(compared(size)).toBeLessThanOrEqual(size * 6);
+  });
 });

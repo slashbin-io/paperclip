@@ -17,7 +17,14 @@ import {
 } from "../native-local-process-stop.js";
 
 type Run = typeof heartbeatRuns.$inferSelect;
-type Refusal = Pick<Run, "id" | "companyId" | "agentId" | "nativeIssueId" | "finishedAt">;
+type Refusal = Pick<Run, "id" | "companyId" | "agentId" | "nativeIssueId" | "finishedAt"> & {
+  /** `finishedAt` in UTC with its microseconds, at a fixed width so text order is time order. */
+  at: string;
+  kind: string | null;
+};
+/** The refusals of one company and provider that can still matter. */
+type Newest = { two: Refusal[]; withTask?: Refusal };
+type NewestRefusals = Map<string, Map<string | null, Newest>>;
 const LOCAL_PROCESS_STOPPED = "native.local_process_stopped";
 
 export const STOPPED_SESSION_RELEASED_EVENT = "native.stopped_conversation_verified";
@@ -82,7 +89,7 @@ export async function releaseStoppedNativeSessions(
   },
 ) {
   const since = options.since ?? processStartedAt();
-  const refused = refusedSinceRelease(await newestRefusals(db, since));
+  const refused = refusedSinceRelease(newestRefusals(await readRefusals(db, since)));
   const due = and(possibleOwner(since), or(refused, and(
     sql`${releasedAt} is null`,
     lte(heartbeatRuns.finishedAt, new Date(now.getTime() - SETTLE_MS)),
@@ -119,19 +126,16 @@ export async function releaseStoppedNativeSessions(
   }
 
   let alarmed = 0;
-  // The newest refusal of each company and provider stands for the earlier ones.
-  const refusals = await db.selectDistinctOn([heartbeatRuns.companyId, providerKindSql], {
-    id: heartbeatRuns.id, companyId: heartbeatRuns.companyId, agentId: heartbeatRuns.agentId,
-    nativeIssueId: heartbeatRuns.nativeIssueId, finishedAt: heartbeatRuns.finishedAt,
-    kind: sql<string | null>`${providerKindSql}`,
-  }).from(heartbeatRuns).where(and(isRefusal(since), isNotNull(heartbeatRuns.nativeIssueId)))
-    .orderBy(heartbeatRuns.companyId, providerKindSql, desc(heartbeatRuns.finishedAt));
   // Read again: a run refused while this sweep was proving owners still counts as locked.
-  const stillRefused = refusedSinceRelease(await newestRefusals(db, since));
-  for (const companyId of new Set(refusals.map((refusal) => refusal.companyId))) {
+  const refusals = newestRefusals(await readRefusals(db, since));
+  const stillRefused = refusedSinceRelease(refusals);
+  for (const [companyId, kinds] of refusals) {
+    // The newest refusal of each provider that names a task stands for the earlier ones.
+    const reported = [...kinds.values()].flatMap(({ withTask }) => withTask ?? []);
+    if (reported.length === 0) continue;
     try {
       const locked: { refusal: Refusal; owners: string[] }[] = [];
-      for (const refusal of refusals.filter((entry) => entry.companyId === companyId)) {
+      for (const refusal of reported) {
         const blocking = and(
           possibleOwner(since), eq(heartbeatRuns.companyId, companyId), ne(heartbeatRuns.id, refusal.id),
           lte(heartbeatRuns.createdAt, refusal.finishedAt!),
@@ -185,34 +189,45 @@ function possibleOwner(since: Date) {
   );
 }
 
+/** Every refusal since `since`, in no order: sorting them would cost more than reading them. */
+export function readRefusals(db: Db, since: Date) {
+  return db.select({
+    id: heartbeatRuns.id, companyId: heartbeatRuns.companyId, agentId: heartbeatRuns.agentId,
+    nativeIssueId: heartbeatRuns.nativeIssueId, finishedAt: heartbeatRuns.finishedAt,
+    at: sql<string>`to_char(${heartbeatRuns.finishedAt} at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`,
+    kind: sql<string | null>`${providerKindSql}`,
+  }).from(heartbeatRuns).where(isRefusal(since));
+}
+
 /**
- * The newest refusals of each company and provider, keyed by company. Only the
- * newest can matter to an owner, and two are kept because a run never refuses
- * itself. Reading them once keeps a sweep linear in the number of runs.
+ * The newest refusals of each company and provider, found in one pass with at
+ * most three comparisons per refusal. Only the newest can matter to an owner, and
+ * two are kept because a run never refuses itself.
  */
-async function newestRefusals(db: Db, since: Date): Promise<string> {
-  const newest = db.select({
-    id: sql`${heartbeatRuns.id}`.as("id"),
-    companyId: sql`${heartbeatRuns.companyId}`.as("refusal_company"),
-    finishedAt: sql`${heartbeatRuns.finishedAt}`.as("refusal_finished_at"),
-    kind: sql`${providerKindSql}`.as("kind"),
-    position: sql<number>`row_number() over (
-      partition by ${heartbeatRuns.companyId}, ${providerKindSql} order by ${heartbeatRuns.finishedAt} desc)`.as("position"),
-  }).from(heartbeatRuns).where(isRefusal(since)).as("newest");
-  const rows = await db.select({
-    companyId: sql<string>`${newest.companyId}`,
-    // Built in SQL so timestamps keep their microseconds.
-    refusals: sql<unknown[]>`jsonb_agg(jsonb_build_object(
-      'id', ${newest.id}, 'finished_at', ${newest.finishedAt}, 'kind', ${newest.kind}))`,
-  }).from(newest).where(lte(newest.position, 2)).groupBy(newest.companyId);
-  return JSON.stringify(Object.fromEntries(rows.map((row) => [row.companyId, row.refusals])));
+export function newestRefusals(rows: Iterable<Refusal>): NewestRefusals {
+  const companies: NewestRefusals = new Map();
+  for (const row of rows) {
+    let kinds = companies.get(row.companyId);
+    if (!kinds) companies.set(row.companyId, kinds = new Map());
+    let kept = kinds.get(row.kind);
+    if (!kept) kinds.set(row.kind, kept = { two: [] });
+    const [first, second] = kept.two;
+    if (!first || row.at > first.at) kept.two = first ? [row, first] : [row];
+    else if (!second || row.at > second.at) kept.two = [first, row];
+    if (row.nativeIssueId && (!kept.withTask || row.at > kept.withTask.at)) kept.withTask = row;
+  }
+  return companies;
 }
 
 /**
  * A later run was refused by this run's lock and nothing has released it since.
  * The runner locks a whole company and provider, not one agent or task.
  */
-function refusedSinceRelease(refusalsByCompany: string) {
+function refusedSinceRelease(refusals: NewestRefusals) {
+  const refusalsByCompany = JSON.stringify(Object.fromEntries([...refusals].map(([companyId, kinds]) => [
+    companyId,
+    [...kinds.values()].flatMap(({ two }) => two.map(({ id, at, kind }) => ({ id, finished_at: at, kind }))),
+  ])));
   return sql`exists (
     select 1 from jsonb_to_recordset(${refusalsByCompany}::text::jsonb -> "heartbeat_runs"."company_id"::text)
       as refusal(id uuid, finished_at timestamptz, kind text)
