@@ -1,0 +1,1364 @@
+{
+ "description": "Execution-input digests both sides of the runner wire must compute. sha256 over key-sorted compact JSON of the unmasked input; every value here is invented.",
+ "cases": [
+  {
+   "name": "empty input",
+   "input": {},
+   "digest": "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+  },
+  {
+   "name": "prose naming bearer authentication",
+   "input": {
+    "body": "Use bearer authentication."
+   },
+   "digest": "sha256:931fc87bcacc77b42c0f1010276dc74bcb111bee8ecb35e066812bba8109491b"
+  },
+  {
+   "name": "prose naming a signing secret",
+   "input": {
+    "body": "Open Settings and copy the signing secret: it starts with a prefix."
+   },
+   "digest": "sha256:42de59bb098fa4655c8b473f2a0ce79fa0428380e0929633712420fc5669efaf"
+  },
+  {
+   "name": "Bearer credential text",
+   "input": {
+    "body": "Authorization: Bearer opaque-example-value"
+   },
+   "digest": "sha256:483a0688ba53fa8e0ab71e4dbde8b101ca6e0172b1ebcc1f744acd2cc48e9db8"
+  },
+  {
+   "name": "bearer credential text",
+   "input": {
+    "body": "Authorization: bearer opaque-example-value"
+   },
+   "digest": "sha256:6c585629e485de73815339c6ca3e7cb33509cf3ff33b2992e8427f142886312b"
+  },
+  {
+   "name": "BEARER credential text",
+   "input": {
+    "body": "Authorization: BEARER opaque-example-value"
+   },
+   "digest": "sha256:a3596c4a297449e82f5c8d6ff6a7a1c4c128a3180c84f512fed499c2bffbd396"
+  },
+  {
+   "name": "sk_ prefixed text",
+   "input": {
+    "body": "before sk_example0example0 after"
+   },
+   "digest": "sha256:bca24522430b35f08a99a9bf66e66639146ff5526245262236081fe3ad16c55e"
+  },
+  {
+   "name": "SK_ prefixed text",
+   "input": {
+    "body": "before SK_example0example0 after"
+   },
+   "digest": "sha256:1cebeba978e85d5de86cc3f437a189c3da355cb2aacb9d7ee1eb4151991f9d51"
+  },
+  {
+   "name": "Sk_ prefixed text",
+   "input": {
+    "body": "before Sk_example0example0 after"
+   },
+   "digest": "sha256:6803b93ebad43633f2f68951d1c6540d07c36633dbb36d92fa47f8d5542c3ec9"
+  },
+  {
+   "name": "pk_ prefixed text",
+   "input": {
+    "body": "before pk_example0example0 after"
+   },
+   "digest": "sha256:7029df2564187c21fc9e97dfdf90d73981234a7104ffddefb51ee3c271d76c67"
+  },
+  {
+   "name": "PK_ prefixed text",
+   "input": {
+    "body": "before PK_example0example0 after"
+   },
+   "digest": "sha256:a77a38011ddb9918276f39d782ca0dea9b63ea1e8658a25491af873ed784dd57"
+  },
+  {
+   "name": "Pk_ prefixed text",
+   "input": {
+    "body": "before Pk_example0example0 after"
+   },
+   "digest": "sha256:950cca7e807b70d4d6229dad80cd61f17b742b95d82991ef9b30fd875aa9938f"
+  },
+  {
+   "name": "pcgw_ prefixed text",
+   "input": {
+    "body": "before pcgw_example0example0 after"
+   },
+   "digest": "sha256:6730539fd86df714411b545a70f25fdc139ec11bc950053e97736e8d9e6a740a"
+  },
+  {
+   "name": "PCGW_ prefixed text",
+   "input": {
+    "body": "before PCGW_example0example0 after"
+   },
+   "digest": "sha256:4d13bdca29a2df429a1237227da0fca7fcfdaa471c9ac57510e0f28d17d1ba1b"
+  },
+  {
+   "name": "Pcgw_ prefixed text",
+   "input": {
+    "body": "before Pcgw_example0example0 after"
+   },
+   "digest": "sha256:e35a20023be56ac24aa8505a4c2935443e08fd1d5a0b40190ea34f60e4409d70"
+  },
+  {
+   "name": "ghp_ prefixed text",
+   "input": {
+    "body": "before ghp_example0example0 after"
+   },
+   "digest": "sha256:89232f930b069227c64076a6f1c4a1754c5acf4c2a9784de17567cee28ae3e4e"
+  },
+  {
+   "name": "GHP_ prefixed text",
+   "input": {
+    "body": "before GHP_example0example0 after"
+   },
+   "digest": "sha256:6335455ec52f12e86c927e21a812816c452f3c6fc10be78610dea6f435bba897"
+  },
+  {
+   "name": "Ghp_ prefixed text",
+   "input": {
+    "body": "before Ghp_example0example0 after"
+   },
+   "digest": "sha256:834756862fc13e39ab9c34493cbf63ad500ce209202115503c263a77922eb61d"
+  },
+  {
+   "name": "github_pat_ prefixed text",
+   "input": {
+    "body": "before github_pat_example0example0 after"
+   },
+   "digest": "sha256:7f15ccd6ee0dcd777f2e2b181d25d6df69f86acbdac3088104a72ca180b14719"
+  },
+  {
+   "name": "GITHUB_PAT_ prefixed text",
+   "input": {
+    "body": "before GITHUB_PAT_example0example0 after"
+   },
+   "digest": "sha256:c5e280c20bd4215167d3eead18a4dbe079096ec7b45e07bc75fd2fc372757371"
+  },
+  {
+   "name": "Github_pat_ prefixed text",
+   "input": {
+    "body": "before Github_pat_example0example0 after"
+   },
+   "digest": "sha256:088eeb678366a1a9000093249e2c34cb838d31254636494ccf5746e52ed7ee0b"
+  },
+  {
+   "name": "JWT-shaped text",
+   "input": {
+    "body": "eyJexample00.eyJexample00.example0000"
+   },
+   "digest": "sha256:b8d786bccf7ed768b88f7e87afa030422f08be6d86462b105545a63ca31ecb22"
+  },
+  {
+   "name": "query parameter code",
+   "input": {
+    "first": "https://example.test/cb?code=matching-sensitive-value#end",
+    "later": "https://example.test/cb?a=1&code=matching-sensitive-value&b=2",
+    "upper": "https://example.test/cb?CODE=matching-sensitive-value"
+   },
+   "digest": "sha256:bd6c61ece3662a4f40e9b48d3e7bdaebf04c5b5e9a1a9fd5c9e0c49701cd7879"
+  },
+  {
+   "name": "query parameter key",
+   "input": {
+    "first": "https://example.test/cb?key=matching-sensitive-value#end",
+    "later": "https://example.test/cb?a=1&key=matching-sensitive-value&b=2",
+    "upper": "https://example.test/cb?KEY=matching-sensitive-value"
+   },
+   "digest": "sha256:9b4426d8943ba8f129af5b03e6d973183858b99339f2163614bea93b0737dfb0"
+  },
+  {
+   "name": "query parameter secret",
+   "input": {
+    "first": "https://example.test/cb?secret=matching-sensitive-value#end",
+    "later": "https://example.test/cb?a=1&secret=matching-sensitive-value&b=2",
+    "upper": "https://example.test/cb?SECRET=matching-sensitive-value"
+   },
+   "digest": "sha256:5d421bf1d86707010a9b2e8837ce860a34d86a3b833fcd7d5e7fd4762f96f20b"
+  },
+  {
+   "name": "query parameter state",
+   "input": {
+    "first": "https://example.test/cb?state=matching-sensitive-value#end",
+    "later": "https://example.test/cb?a=1&state=matching-sensitive-value&b=2",
+    "upper": "https://example.test/cb?STATE=matching-sensitive-value"
+   },
+   "digest": "sha256:1d5788ac8b2fab81a92fd6e8947c0c4680cfff1f7172565bc4e18f4c12f872e5"
+  },
+  {
+   "name": "query parameter token",
+   "input": {
+    "first": "https://example.test/cb?token=matching-sensitive-value#end",
+    "later": "https://example.test/cb?a=1&token=matching-sensitive-value&b=2",
+    "upper": "https://example.test/cb?TOKEN=matching-sensitive-value"
+   },
+   "digest": "sha256:8b2f7bf22c3ca5c82d465d2d632313671394da8db2ec40d95811ef5ca3e4d8cf"
+  },
+  {
+   "name": "query parameter apikey",
+   "input": {
+    "first": "https://example.test/cb?apikey=matching-sensitive-value#end",
+    "later": "https://example.test/cb?a=1&apikey=matching-sensitive-value&b=2",
+    "upper": "https://example.test/cb?APIKEY=matching-sensitive-value"
+   },
+   "digest": "sha256:a056e941202708919dc1a8472fb4a2c2320d5a54430220b7d846679bb06ba5c3"
+  },
+  {
+   "name": "query parameter api_key",
+   "input": {
+    "first": "https://example.test/cb?api_key=matching-sensitive-value#end",
+    "later": "https://example.test/cb?a=1&api_key=matching-sensitive-value&b=2",
+    "upper": "https://example.test/cb?API_KEY=matching-sensitive-value"
+   },
+   "digest": "sha256:7fb67142e773aca4ead74c51b1058eabfb50c91a5ca1c44a98fb37176b95b02b"
+  },
+  {
+   "name": "query parameter api-key",
+   "input": {
+    "first": "https://example.test/cb?api-key=matching-sensitive-value#end",
+    "later": "https://example.test/cb?a=1&api-key=matching-sensitive-value&b=2",
+    "upper": "https://example.test/cb?API-KEY=matching-sensitive-value"
+   },
+   "digest": "sha256:f68d4071b1fe39302dbbfd58ee2df500b990f822e6dfbba73b57e20d02204168"
+  },
+  {
+   "name": "query parameter accesstoken",
+   "input": {
+    "first": "https://example.test/cb?accesstoken=matching-sensitive-value#end",
+    "later": "https://example.test/cb?a=1&accesstoken=matching-sensitive-value&b=2",
+    "upper": "https://example.test/cb?ACCESSTOKEN=matching-sensitive-value"
+   },
+   "digest": "sha256:62fbfa2d8e2f367454f73d11dabb5660e17ec91290c0d552e5d101512596f883"
+  },
+  {
+   "name": "query parameter access_token",
+   "input": {
+    "first": "https://example.test/cb?access_token=matching-sensitive-value#end",
+    "later": "https://example.test/cb?a=1&access_token=matching-sensitive-value&b=2",
+    "upper": "https://example.test/cb?ACCESS_TOKEN=matching-sensitive-value"
+   },
+   "digest": "sha256:c86ab0efceae1fac0ef6c195b524947372b6694cc3d22db8d832305c4e64cdd6"
+  },
+  {
+   "name": "query parameter access-token",
+   "input": {
+    "first": "https://example.test/cb?access-token=matching-sensitive-value#end",
+    "later": "https://example.test/cb?a=1&access-token=matching-sensitive-value&b=2",
+    "upper": "https://example.test/cb?ACCESS-TOKEN=matching-sensitive-value"
+   },
+   "digest": "sha256:1cb254b57cede01381e4a8a105fd129d8c9a418d4e58e18f6f196569ebccf8aa"
+  },
+  {
+   "name": "field authorization",
+   "input": {
+    "authorization": "matching-sensitive-value",
+    "nested": {
+     "authorization": {
+      "value": "matching-sensitive-value"
+     }
+    },
+    "list": [
+     {
+      "authorization": "matching-sensitive-value"
+     },
+     [
+      {
+       "authorization": [
+        "matching-sensitive-value"
+       ]
+      }
+     ]
+    ]
+   },
+   "digest": "sha256:a2a8bbb49e73ed081cab936fedfec05dada787707db4ed197f36933d3e6d1bf6"
+  },
+  {
+   "name": "field cookie",
+   "input": {
+    "cookie": "matching-sensitive-value",
+    "nested": {
+     "cookie": {
+      "value": "matching-sensitive-value"
+     }
+    },
+    "list": [
+     {
+      "cookie": "matching-sensitive-value"
+     },
+     [
+      {
+       "cookie": [
+        "matching-sensitive-value"
+       ]
+      }
+     ]
+    ]
+   },
+   "digest": "sha256:dc28a9dcbcc45266908e4ec73f8a1b0dbccf7d8a8d09347bae90fade4deb30e3"
+  },
+  {
+   "name": "field credential",
+   "input": {
+    "credential": "matching-sensitive-value",
+    "nested": {
+     "credential": {
+      "value": "matching-sensitive-value"
+     }
+    },
+    "list": [
+     {
+      "credential": "matching-sensitive-value"
+     },
+     [
+      {
+       "credential": [
+        "matching-sensitive-value"
+       ]
+      }
+     ]
+    ]
+   },
+   "digest": "sha256:a2783e26394f20e1482eec74fc7a2089a6d78556190d485478e1ff5f257a0cf9"
+  },
+  {
+   "name": "field password",
+   "input": {
+    "password": "matching-sensitive-value",
+    "nested": {
+     "password": {
+      "value": "matching-sensitive-value"
+     }
+    },
+    "list": [
+     {
+      "password": "matching-sensitive-value"
+     },
+     [
+      {
+       "password": [
+        "matching-sensitive-value"
+       ]
+      }
+     ]
+    ]
+   },
+   "digest": "sha256:1784b8490a517ad7bf0d5ef216ca5716fbe4b2c6e7085c93c521a6b89817ab06"
+  },
+  {
+   "name": "field passwd",
+   "input": {
+    "passwd": "matching-sensitive-value",
+    "nested": {
+     "passwd": {
+      "value": "matching-sensitive-value"
+     }
+    },
+    "list": [
+     {
+      "passwd": "matching-sensitive-value"
+     },
+     [
+      {
+       "passwd": [
+        "matching-sensitive-value"
+       ]
+      }
+     ]
+    ]
+   },
+   "digest": "sha256:0e3248f47f418a10bd139d2c2857e2af36113957d2624a9e3da81f57e41a76f6"
+  },
+  {
+   "name": "field private-key",
+   "input": {
+    "private-key": "matching-sensitive-value",
+    "nested": {
+     "private-key": {
+      "value": "matching-sensitive-value"
+     }
+    },
+    "list": [
+     {
+      "private-key": "matching-sensitive-value"
+     },
+     [
+      {
+       "private-key": [
+        "matching-sensitive-value"
+       ]
+      }
+     ]
+    ]
+   },
+   "digest": "sha256:6ea6611a84cff7d8bf9678ad6c72eb9faf5d5da6a7396476afd7fc35eeae153f"
+  },
+  {
+   "name": "field secret",
+   "input": {
+    "secret": "matching-sensitive-value",
+    "nested": {
+     "secret": {
+      "value": "matching-sensitive-value"
+     }
+    },
+    "list": [
+     {
+      "secret": "matching-sensitive-value"
+     },
+     [
+      {
+       "secret": [
+        "matching-sensitive-value"
+       ]
+      }
+     ]
+    ]
+   },
+   "digest": "sha256:6d4d78ef554d55321e5b787ad30f8c5baaad014ba57376c8662362c85cc8ebd7"
+  },
+  {
+   "name": "field token",
+   "input": {
+    "token": "matching-sensitive-value",
+    "nested": {
+     "token": {
+      "value": "matching-sensitive-value"
+     }
+    },
+    "list": [
+     {
+      "token": "matching-sensitive-value"
+     },
+     [
+      {
+       "token": [
+        "matching-sensitive-value"
+       ]
+      }
+     ]
+    ]
+   },
+   "digest": "sha256:4fd1fe1a4352325075c46131a8bf93090c87c3920d4040b2958e0ba3e90559fd"
+  },
+  {
+   "name": "field api-key",
+   "input": {
+    "api-key": "matching-sensitive-value",
+    "nested": {
+     "api-key": {
+      "value": "matching-sensitive-value"
+     }
+    },
+    "list": [
+     {
+      "api-key": "matching-sensitive-value"
+     },
+     [
+      {
+       "api-key": [
+        "matching-sensitive-value"
+       ]
+      }
+     ]
+    ]
+   },
+   "digest": "sha256:e0ba49d2df6689925be2e5a8fd967be36244c77528d444dccf5edff3d65b3490"
+  },
+  {
+   "name": "field connection-string",
+   "input": {
+    "connection-string": "matching-sensitive-value",
+    "nested": {
+     "connection-string": {
+      "value": "matching-sensitive-value"
+     }
+    },
+    "list": [
+     {
+      "connection-string": "matching-sensitive-value"
+     },
+     [
+      {
+       "connection-string": [
+        "matching-sensitive-value"
+       ]
+      }
+     ]
+    ]
+   },
+   "digest": "sha256:8428df0d385fe0ee1b902fc748495f0cacfd0d78d20fd6e0d70b6e77be4ca25d"
+  },
+  {
+   "name": "field privateKey",
+   "input": {
+    "privateKey": "matching-sensitive-value",
+    "nested": {
+     "privateKey": {
+      "value": "matching-sensitive-value"
+     }
+    },
+    "list": [
+     {
+      "privateKey": "matching-sensitive-value"
+     },
+     [
+      {
+       "privateKey": [
+        "matching-sensitive-value"
+       ]
+      }
+     ]
+    ]
+   },
+   "digest": "sha256:ae9a3006c2c872467f68ccda2281278bb3dd5f8f3433cf24504b9b426b31a0f1"
+  },
+  {
+   "name": "field PRIVATE_KEY",
+   "input": {
+    "PRIVATE_KEY": "matching-sensitive-value",
+    "nested": {
+     "PRIVATE_KEY": {
+      "value": "matching-sensitive-value"
+     }
+    },
+    "list": [
+     {
+      "PRIVATE_KEY": "matching-sensitive-value"
+     },
+     [
+      {
+       "PRIVATE_KEY": [
+        "matching-sensitive-value"
+       ]
+      }
+     ]
+    ]
+   },
+   "digest": "sha256:84ef54a282165e9585bd40bdcde3219f287cc5aca311162acf9f5cc103780e87"
+  },
+  {
+   "name": "field apiKey",
+   "input": {
+    "apiKey": "matching-sensitive-value",
+    "nested": {
+     "apiKey": {
+      "value": "matching-sensitive-value"
+     }
+    },
+    "list": [
+     {
+      "apiKey": "matching-sensitive-value"
+     },
+     [
+      {
+       "apiKey": [
+        "matching-sensitive-value"
+       ]
+      }
+     ]
+    ]
+   },
+   "digest": "sha256:7556bca98136f66471b84531c23567abcc8c867d1e6f3689b1a9fb3cbd33b5e0"
+  },
+  {
+   "name": "field API_KEY",
+   "input": {
+    "API_KEY": "matching-sensitive-value",
+    "nested": {
+     "API_KEY": {
+      "value": "matching-sensitive-value"
+     }
+    },
+    "list": [
+     {
+      "API_KEY": "matching-sensitive-value"
+     },
+     [
+      {
+       "API_KEY": [
+        "matching-sensitive-value"
+       ]
+      }
+     ]
+    ]
+   },
+   "digest": "sha256:bd52fe6ad43128d61f1c314d7a164bdefbf59d632f11ae2b201b7b5e9b7abd35"
+  },
+  {
+   "name": "field connectionString",
+   "input": {
+    "connectionString": "matching-sensitive-value",
+    "nested": {
+     "connectionString": {
+      "value": "matching-sensitive-value"
+     }
+    },
+    "list": [
+     {
+      "connectionString": "matching-sensitive-value"
+     },
+     [
+      {
+       "connectionString": [
+        "matching-sensitive-value"
+       ]
+      }
+     ]
+    ]
+   },
+   "digest": "sha256:8809981826cb4ce4970eba563b4cddc00fbaf4cec5f35396afdc472867796a91"
+  },
+  {
+   "name": "field clientSecret",
+   "input": {
+    "clientSecret": "matching-sensitive-value",
+    "nested": {
+     "clientSecret": {
+      "value": "matching-sensitive-value"
+     }
+    },
+    "list": [
+     {
+      "clientSecret": "matching-sensitive-value"
+     },
+     [
+      {
+       "clientSecret": [
+        "matching-sensitive-value"
+       ]
+      }
+     ]
+    ]
+   },
+   "digest": "sha256:29fbf1b03f8834e6776d948a6d81f22b1ad094ed55302b4b9c419da4f68f1830"
+  },
+  {
+   "name": "field session_token",
+   "input": {
+    "session_token": "matching-sensitive-value",
+    "nested": {
+     "session_token": {
+      "value": "matching-sensitive-value"
+     }
+    },
+    "list": [
+     {
+      "session_token": "matching-sensitive-value"
+     },
+     [
+      {
+       "session_token": [
+        "matching-sensitive-value"
+       ]
+      }
+     ]
+    ]
+   },
+   "digest": "sha256:7049d232d54500ac4c4b01308b39e979ee5731d5ba8009edbd1825651a94e55a"
+  },
+  {
+   "name": "field Set-Cookie",
+   "input": {
+    "Set-Cookie": "matching-sensitive-value",
+    "nested": {
+     "Set-Cookie": {
+      "value": "matching-sensitive-value"
+     }
+    },
+    "list": [
+     {
+      "Set-Cookie": "matching-sensitive-value"
+     },
+     [
+      {
+       "Set-Cookie": [
+        "matching-sensitive-value"
+       ]
+      }
+     ]
+    ]
+   },
+   "digest": "sha256:0a783ee730c4772fbc4a86a5b9bf9edd0ab9249a4948e9aee511a179e68b1d85"
+  },
+  {
+   "name": "array past the diagnostic item limit",
+   "input": {
+    "items": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15,
+     16,
+     17,
+     18,
+     19,
+     20,
+     21,
+     22,
+     23,
+     24,
+     25,
+     26,
+     27,
+     28,
+     29,
+     30,
+     31,
+     32,
+     33,
+     34,
+     35,
+     36,
+     37,
+     38,
+     39,
+     40,
+     41,
+     42,
+     43,
+     44,
+     45,
+     46,
+     47,
+     48,
+     49,
+     50,
+     51,
+     52,
+     53,
+     54,
+     55,
+     56,
+     57,
+     58,
+     59,
+     60,
+     61,
+     62,
+     63,
+     64,
+     65,
+     66,
+     67,
+     68,
+     69,
+     70,
+     71,
+     72,
+     73,
+     74,
+     75,
+     76,
+     77,
+     78,
+     79,
+     80,
+     81,
+     82,
+     83,
+     84,
+     85,
+     86,
+     87,
+     88,
+     89,
+     90,
+     91,
+     92,
+     93,
+     94,
+     95,
+     96,
+     97,
+     98,
+     99,
+     100,
+     101,
+     102,
+     103,
+     104,
+     105,
+     106,
+     107,
+     108,
+     109,
+     110,
+     111,
+     112,
+     113,
+     114,
+     115,
+     116,
+     117,
+     118,
+     119,
+     120,
+     121,
+     122,
+     123,
+     124,
+     125,
+     126,
+     127,
+     128,
+     129,
+     130,
+     131,
+     132,
+     133,
+     134,
+     135,
+     136,
+     137,
+     138,
+     139,
+     140,
+     141,
+     142,
+     143,
+     144,
+     145,
+     146,
+     147,
+     148,
+     149,
+     150,
+     151,
+     152,
+     153,
+     154,
+     155,
+     156,
+     157,
+     158,
+     159,
+     160,
+     161,
+     162,
+     163,
+     164,
+     165,
+     166,
+     167,
+     168,
+     169,
+     170,
+     171,
+     172,
+     173,
+     174,
+     175,
+     176,
+     177,
+     178,
+     179,
+     180,
+     181,
+     182,
+     183,
+     184,
+     185,
+     186,
+     187,
+     188,
+     189,
+     190,
+     191,
+     192,
+     193,
+     194,
+     195,
+     196,
+     197,
+     198,
+     199,
+     200,
+     201,
+     202,
+     203,
+     204,
+     205,
+     206,
+     207,
+     208,
+     209,
+     210,
+     211,
+     212,
+     213,
+     214,
+     215,
+     216,
+     217,
+     218,
+     219,
+     220,
+     221,
+     222,
+     223,
+     224,
+     225,
+     226,
+     227,
+     228,
+     229,
+     230,
+     231,
+     232,
+     233,
+     234,
+     235,
+     236,
+     237,
+     238,
+     239,
+     240,
+     241,
+     242,
+     243,
+     244,
+     245,
+     246,
+     247,
+     248,
+     249,
+     250,
+     251,
+     252,
+     253,
+     254,
+     255,
+     256,
+     257,
+     258,
+     259,
+     260,
+     261,
+     262,
+     263,
+     264,
+     265,
+     266,
+     267,
+     268,
+     269,
+     270,
+     271,
+     272,
+     273,
+     274,
+     275,
+     276,
+     277,
+     278,
+     279,
+     280,
+     281,
+     282,
+     283,
+     284,
+     285,
+     286,
+     287,
+     288,
+     289,
+     290,
+     291,
+     292,
+     293,
+     294,
+     295,
+     296,
+     297,
+     298,
+     299,
+     300,
+     301,
+     302,
+     303,
+     304,
+     305,
+     306,
+     307,
+     308,
+     309,
+     310,
+     311,
+     312,
+     313,
+     314,
+     315,
+     316,
+     317,
+     318,
+     319,
+     320,
+     321,
+     322,
+     323,
+     324,
+     325,
+     326,
+     327,
+     328,
+     329,
+     330,
+     331,
+     332,
+     333,
+     334,
+     335,
+     336,
+     337,
+     338,
+     339,
+     340,
+     341,
+     342,
+     343,
+     344,
+     345,
+     346,
+     347,
+     348,
+     349,
+     350,
+     351,
+     352,
+     353,
+     354,
+     355,
+     356,
+     357,
+     358,
+     359,
+     360,
+     361,
+     362,
+     363,
+     364,
+     365,
+     366,
+     367,
+     368,
+     369,
+     370,
+     371,
+     372,
+     373,
+     374,
+     375,
+     376,
+     377,
+     378,
+     379,
+     380,
+     381,
+     382,
+     383,
+     384,
+     385,
+     386,
+     387,
+     388,
+     389,
+     390,
+     391,
+     392,
+     393,
+     394,
+     395,
+     396,
+     397,
+     398,
+     399,
+     400,
+     401,
+     402,
+     403,
+     404,
+     405,
+     406,
+     407,
+     408,
+     409,
+     410,
+     411,
+     412,
+     413,
+     414,
+     415,
+     416,
+     417,
+     418,
+     419,
+     420,
+     421,
+     422,
+     423,
+     424,
+     425,
+     426,
+     427,
+     428,
+     429,
+     430,
+     431,
+     432,
+     433,
+     434,
+     435,
+     436,
+     437,
+     438,
+     439,
+     440,
+     441,
+     442,
+     443,
+     444,
+     445,
+     446,
+     447,
+     448,
+     449,
+     450,
+     451,
+     452,
+     453,
+     454,
+     455,
+     456,
+     457,
+     458,
+     459,
+     460,
+     461,
+     462,
+     463,
+     464,
+     465,
+     466,
+     467,
+     468,
+     469,
+     470,
+     471,
+     472,
+     473,
+     474,
+     475,
+     476,
+     477,
+     478,
+     479,
+     480,
+     481,
+     482,
+     483,
+     484,
+     485,
+     486,
+     487,
+     488,
+     489,
+     490,
+     491,
+     492,
+     493,
+     494,
+     495,
+     496,
+     497,
+     498,
+     499,
+     500,
+     501,
+     502,
+     503,
+     504,
+     505,
+     506,
+     507,
+     508,
+     509,
+     510,
+     511,
+     512,
+     513,
+     514,
+     515,
+     516,
+     517,
+     518,
+     519,
+     520,
+     521,
+     522,
+     523,
+     524,
+     525,
+     526,
+     527,
+     528,
+     529,
+     530,
+     531,
+     532,
+     533,
+     534,
+     535,
+     536,
+     537,
+     538,
+     539,
+     540,
+     541,
+     542,
+     543,
+     544,
+     545,
+     546,
+     547,
+     548,
+     549,
+     550,
+     551,
+     552,
+     553,
+     554,
+     555,
+     556,
+     557,
+     558,
+     559,
+     560,
+     561,
+     562,
+     563,
+     564,
+     565,
+     566,
+     567,
+     568,
+     569,
+     570,
+     571,
+     572,
+     573,
+     574,
+     575,
+     576,
+     577,
+     578,
+     579,
+     580,
+     581,
+     582,
+     583,
+     584,
+     585,
+     586,
+     587,
+     588,
+     589,
+     590,
+     591,
+     592,
+     593,
+     594,
+     595,
+     596,
+     597,
+     598,
+     599
+    ]
+   },
+   "digest": "sha256:e0d5d346b81c6cc08133c1e9a7d54ae3e367970df86024f6e966523045e14533"
+  },
+  {
+   "name": "nesting past the diagnostic depth limit",
+   "input": {
+    "next": {
+     "next": {
+      "next": {
+       "next": {
+        "next": {
+         "next": {
+          "next": {
+           "next": {
+            "next": {
+             "next": {
+              "next": {
+               "next": {
+                "next": {
+                 "next": {
+                  "next": {
+                   "next": {
+                    "next": {
+                     "next": {
+                      "next": {
+                       "next": {
+                        "leaf": "matching-sensitive-value"
+                       }
+                      }
+                     }
+                    }
+                   }
+                  }
+                 }
+                }
+               }
+              }
+             }
+            }
+           }
+          }
+         }
+        }
+       }
+      }
+     }
+    }
+   },
+   "digest": "sha256:5bdbdd92618b7c9bc332ca1a89db7aa2c1d7b01c33ce78252d95987babd2704c"
+  },
+  {
+   "name": "long text past the diagnostic preview limit",
+   "input": {
+    "body": "token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a token=a END"
+   },
+   "digest": "sha256:d055363ab2d9892986dc0460d36ad6dfcce87d8d09260c3d85634825aa87cfb6"
+  },
+  {
+   "name": "unicode and key order",
+   "input": {
+    "b": "日本語🦀",
+    "a": "é\n\t\"\\/",
+    "B": 1,
+    "aa": [
+     true,
+     null,
+     -7
+    ]
+   },
+   "digest": "sha256:4fe589b87f195d5ce6677da9383e9a37ab686d76f3ce06a90dd50e74d9449fce"
+  }
+ ]
+}

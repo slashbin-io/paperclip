@@ -526,16 +526,20 @@ impl DurableState {
         }
         validate_semantic_tool_input_digest(event_type.as_str(), &payload)?;
 
-        let sanitized_payload = sanitize_value(&payload);
+        let sanitized_payload = preserve_bounded_display_content(
+            event_type.as_str(),
+            &payload,
+            sanitize_value(&payload),
+        )?;
+        // Restore authoritative tool arguments before checking protocol identities.
+        // Their contents are execution data, not a redacted diagnostic preview.
+        let sanitized_payload =
+            finalize_semantic_tool_input_payload(event_type.as_str(), &payload, sanitized_payload)?;
         if durable_semantics_changed_by_sanitization(&payload, &sanitized_payload) {
             return Err(DurableRunnerError::invalid(
                 "durable identity or validation semantics contain credential-shaped material",
             ));
         }
-        let sanitized_payload =
-            preserve_bounded_display_content(event_type.as_str(), &payload, sanitized_payload)?;
-        let sanitized_payload =
-            finalize_semantic_tool_input_payload(event_type.as_str(), &payload, sanitized_payload)?;
 
         let source_seq = self.next_source_seq;
         let emitted_at = current_timestamp()?;
@@ -1689,7 +1693,7 @@ fn preserve_bounded_display_content(
     Ok(sanitized)
 }
 
-pub(crate) fn sanitize_semantic_tool_input(
+pub(crate) fn validate_semantic_tool_input(
     operation_id: &str,
     input: &Value,
 ) -> Result<Value, DurableRunnerError> {
@@ -1697,8 +1701,8 @@ pub(crate) fn sanitize_semantic_tool_input(
     // redaction must never turn it into a different, apparently valid write.
     // Hex-encoded authenticated frames double JSON bytes. Reserve envelope
     // space below the 1 MiB wire cap before any effect can start.
-    // Enforce the transport envelope before dispatch, and reject content that
-    // cannot cross its credential policy instead of silently rewriting it.
+    // Credential policy belongs to the harness. Only transport bounds are
+    // enforced here; executed arguments must retain their original bytes.
     if serde_json::to_vec(input)
         .map_err(|_| DurableRunnerError::invalid("semantic tool input is not serializable"))?
         .len()
@@ -1708,25 +1712,6 @@ pub(crate) fn sanitize_semantic_tool_input(
             "semantic tool input exceeds the 480 KiB encrypted transport limit",
         ));
     }
-    let mut checked = sanitize_bounded_display_value(input);
-    let prose_fields: &[&str] = match operation_id {
-        "set_task_title" => &["title"],
-        "create_task" => &["title", "description", "initialPlan"],
-        "create_project" => &["name", "description"],
-        "write_document" => &["title", "body", "changeSummary"],
-        "update_agent_instructions" => &["content"],
-        _ => &[],
-    };
-    if let Some(object) = checked.as_object_mut() {
-        for field in prose_fields {
-            if let Some(text) = input.get(*field).and_then(Value::as_str) {
-                object.insert(
-                    (*field).to_owned(),
-                    Value::String(redact_sensitive_text_values_with_context(text, true)),
-                );
-            }
-        }
-    }
     if matches!(operation_id, "paperclip_finish" | "paperclip_block")
         && input
             .get("summary")
@@ -1735,11 +1720,6 @@ pub(crate) fn sanitize_semantic_tool_input(
     {
         return Err(DurableRunnerError::invalid(
             "semantic completion summary exceeds the 12,000 character limit",
-        ));
-    }
-    if checked != *input {
-        return Err(DurableRunnerError::invalid(
-            "semantic tool input contains credential material; refusing to execute altered arguments",
         ));
     }
     Ok(input.clone())
@@ -1768,7 +1748,7 @@ fn finalize_semantic_tool_input_payload(
     let Some(original_input) = original_tool.get("input") else {
         return Ok(sanitized);
     };
-    let finalized_input = sanitize_semantic_tool_input(operation_id, original_input)?;
+    let finalized_input = validate_semantic_tool_input(operation_id, original_input)?;
     let Some(sanitized_tool) = sanitized
         .get_mut("semantic_tool")
         .and_then(Value::as_object_mut)
@@ -1843,10 +1823,6 @@ pub(crate) fn redact_text(input: &str) -> String {
 }
 
 pub(crate) fn redact_sensitive_text_values(input: &str) -> String {
-    redact_sensitive_text_values_with_context(input, false)
-}
-
-fn redact_sensitive_text_values_with_context(input: &str, semantic_prose: bool) -> String {
     let normalized = input.to_ascii_lowercase();
     let bytes = normalized.as_bytes();
     let mut ranges: Vec<(usize, usize)> = Vec::new();
@@ -2103,6 +2079,10 @@ fn redact_sensitive_text_values_with_context(input: &str, semantic_prose: bool) 
     // provider diagnostic are useful context and are not secrets by themselves.
     let sensitive_keys = [
         "authorization",
+        "authorization code",
+        "authorization-code",
+        "authorization_code",
+        "authorizationcode",
         "api key",
         "api-key",
         "api_key",
@@ -2216,106 +2196,6 @@ fn redact_sensitive_text_values_with_context(input: &str, semantic_prose: bool) 
                     .any(|delimiter| before.ends_with(delimiter))
         };
         let has_hyphenated_count_lead = token_phrase_has_lead("one-");
-        // A bare token reference in declared mutation prose can be an output
-        // requirement. Auth/access/session context, explicit assignment,
-        // quoted credentials and CLI/compound names remain credential pairs.
-        // Known key/JWT/Bearer values are independently scrubbed above.
-        let is_semantic_token_reference = semantic_prose
-            && key == "token"
-            && !key_is_compound
-            && whitespace_start == start + key.len()
-            && separator > whitespace_start
-            && !has_assignment_separator
-            && bytes[whitespace_start..separator]
-                .iter()
-                .all(|value| matches!(value, b' ' | b'\t'))
-            && quoted_value_start(separator).1.is_none()
-            && ![
-                "auth ",
-                "authentication ",
-                "authorization ",
-                "access ",
-                "refresh ",
-                "session ",
-                "api ",
-                "security ",
-                "secret ",
-                "credential ",
-                "bearer ",
-            ]
-            .iter()
-            .any(|lead| token_phrase_has_lead(lead));
-        // Maintenance prose uses a closed vocabulary, including common task
-        // artifacts and environment qualifiers. Validate the entire suffix:
-        // recognizing only the first noun could hide an opaque credential after
-        // it. Unknown words, punctuation, assignments and CLI forms still fail
-        // closed. Known credential formats also use the independent scanners.
-        let is_semantic_key_maintenance = semantic_prose
-            && key == "api key"
-            && !key_is_compound
-            && (start == 0 || bytes[start - 1].is_ascii_whitespace())
-            && whitespace_start == start + key.len()
-            && separator > whitespace_start
-            && !has_assignment_separator
-            && bytes[whitespace_start..separator]
-                .iter()
-                .all(|value| matches!(value, b' ' | b'\t'))
-            && ["rotation", "replacement", "renewal", "expiration"]
-                .iter()
-                .any(|noun| {
-                    normalized[separator..]
-                        .strip_prefix(noun)
-                        .is_some_and(|suffix| {
-                            (suffix.is_empty() || suffix.starts_with(' ') || suffix == ".")
-                                && !suffix.contains(['\n', '\r', '\t'])
-                                && suffix
-                                    .strip_suffix('.')
-                                    .unwrap_or(suffix)
-                                    .split(' ')
-                                    .filter(|word| !word.is_empty())
-                                    .all(|word| {
-                                        matches!(
-                                            word,
-                                            "a" | "an"
-                                                | "the"
-                                                | "for"
-                                                | "in"
-                                                | "of"
-                                                | "and"
-                                                | "with"
-                                                | "checklist"
-                                                | "handover"
-                                                | "plan"
-                                                | "guide"
-                                                | "schedule"
-                                                | "steps"
-                                                | "staging"
-                                                | "production"
-                                                | "development"
-                                                | "test"
-                                                | "expired"
-                                                | "new"
-                                                | "old"
-                                                | "safe"
-                                                | "secure"
-                                                | "short"
-                                                | "internal"
-                                                | "teammate"
-                                                | "routine"
-                                                | "maintenance"
-                                                | "service"
-                                                | "access"
-                                                | "api"
-                                                | "key"
-                                                | "keys"
-                                                | "rotation"
-                                                | "replacement"
-                                                | "renewal"
-                                                | "expiration"
-                                        )
-                                    })
-                        })
-                });
         let is_benign_token_noun_phrase = key == "token"
             && (!key_is_compound || has_hyphenated_count_lead)
             && whitespace_start == start + key.len()
@@ -2378,9 +2258,7 @@ fn redact_sensitive_text_values_with_context(input: &str, semantic_prose: bool) 
                 || (token_phrase_has_tail("can equal") && token_phrase_has_lead("one ")));
         let has_whitespace_separator = separator > whitespace_start
             && (key != "authorization" || key_is_compound || has_authorization_scheme)
-            && !is_benign_token_noun_phrase
-            && !is_semantic_token_reference
-            && !is_semantic_key_maintenance;
+            && !is_benign_token_noun_phrase;
         if !has_assignment_separator && !has_whitespace_separator {
             continue;
         }
@@ -2538,6 +2416,182 @@ mod tests {
             precondition: None,
             payload: json!({}),
         }
+    }
+
+    const COMPOUND_CREDENTIAL_KEYS: [&str; 10] = [
+        "secretAccessKey",
+        "SecretAccessKey",
+        "secret_access_key",
+        "SECRET_ACCESS_KEY",
+        "secret-access-key",
+        "passwordText",
+        "PasswordText",
+        "password_text",
+        "PASSWORD_TEXT",
+        "password-text",
+    ];
+
+    #[test]
+    fn compound_credential_fields_are_masked_at_every_depth_but_not_in_arguments() {
+        for key in COMPOUND_CREDENTIAL_KEYS {
+            let value = json!({
+                key: "plaintext-value",
+                "nested": {key: "plaintext-value"},
+                "list": [{key: "plaintext-value"}],
+            });
+            assert_eq!(
+                sanitize_value(&value),
+                json!({
+                    key: "[REDACTED]",
+                    "nested": {key: "[REDACTED]"},
+                    "list": [{key: "[REDACTED]"}],
+                }),
+                "{key}"
+            );
+            assert_eq!(
+                validate_semantic_tool_input("write_document", &value).unwrap(),
+                value,
+                "{key}"
+            );
+        }
+    }
+
+    #[test]
+    fn field_value_pairs_are_masked_for_every_separator_shape_and_quote() {
+        // "authorization" alone is diagnostic context; it pairs through its scheme.
+        let fields = [
+            "authorization bearer",
+            "authorization basic",
+            "authorization code",
+            "authorization-code",
+            "authorization_code",
+            "authorizationcode",
+            "api key",
+            "api-key",
+            "api_key",
+            "apikey",
+            "browser code",
+            "browser-code",
+            "browser_code",
+            "browsercode",
+            "connection string",
+            "connection-string",
+            "connection_string",
+            "connectionstring",
+            "cookie",
+            "credential",
+            "jwt",
+            "login url",
+            "login-url",
+            "login_url",
+            "loginurl",
+            "password",
+            "passwd",
+            "private key",
+            "private-key",
+            "private_key",
+            "privatekey",
+            "secret",
+            "ticket",
+            "token",
+            "--token",
+            "OPENAI_API_KEY",
+        ];
+        let values = [
+            "AbCd1234567890",
+            "Abcd1234-Z",
+            "correcthorsebattery",
+            "CORRECTHORSEBATTERY",
+            "CorrectHorse",
+            "xyz",
+            "Xy7",
+            "1234567890123",
+            "42",
+            "p@ss/w0rd+==",
+            "\u{43f}\u{430}\u{440}\u{43e}\u{43b}\u{44c}",
+            "\u{5bc6}\u{7801}Abc1",
+        ];
+        let quotes = [
+            ("", ""),
+            ("'", "'"),
+            ("\"", "\""),
+            ("\\\"", "\\\""),
+            ("'", ""),
+            ("\"", ""),
+            ("\\\"", ""),
+        ];
+        let mut leaks = Vec::new();
+        for field in fields {
+            let cased = [
+                field.to_owned(),
+                field.to_ascii_uppercase(),
+                format!("{}{}", field[..1].to_ascii_uppercase(), &field[1..]),
+            ];
+            for field in cased {
+                let mut separators = vec![" ", "\t", "\n", "\r\n"];
+                if !field.to_ascii_lowercase().starts_with("authorization b") {
+                    separators.extend(["=", ":", ": ", " = "]);
+                }
+                for separator in separators {
+                    for value in values {
+                        for (open, close) in quotes {
+                            for tail in ["", " before startup"] {
+                                let text = format!(
+                                    "provider rejected {field}{separator}{open}{value}{close}{tail}"
+                                );
+                                let masked = redact_text(&text);
+                                if masked.contains(value) || !masked.contains("[REDACTED]") {
+                                    leaks.push(format!("{text:?} -> {masked:?}"));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            leaks.is_empty(),
+            "{} leaks, first: {:#?}",
+            leaks.len(),
+            &leaks[..leaks.len().min(12)]
+        );
+    }
+
+    #[test]
+    fn stored_diagnostic_events_never_hold_plaintext_credentials() {
+        let config = config(PathBuf::from("unused"));
+        let mut state = DurableState::new(&config);
+        let texts = [
+            "request failed password AbCd1234567890",
+            "provider rejected password \"Abcd1234-Z\"",
+            "provider rejected password correcthorsebattery",
+        ];
+        for (index, text) in texts.into_iter().enumerate() {
+            let mut payload = json!({"message": text, "nested": {"detail": [text]}});
+            for key in COMPOUND_CREDENTIAL_KEYS {
+                payload[key] = json!("plaintext-value");
+                payload["nested"][key] = json!("plaintext-value");
+            }
+            state
+                .enqueue_executor_event(
+                    &config,
+                    format!("provider-diagnostic-{index}"),
+                    "provider.diagnostic".to_owned(),
+                    EventPriority::P0,
+                    payload,
+                )
+                .unwrap();
+        }
+        let stored = serde_json::to_string(&state.outbox).unwrap();
+        for plaintext in [
+            "AbCd1234567890",
+            "Abcd1234-Z",
+            "correcthorsebattery",
+            "plaintext-value",
+        ] {
+            assert!(!stored.contains(plaintext), "{plaintext}");
+        }
+        assert!(stored.contains("[REDACTED]"));
     }
 
     #[test]
@@ -3047,7 +3101,7 @@ mod tests {
         );
         let input = json!({"summary": summary});
         let once_sanitized_input =
-            sanitize_semantic_tool_input("paperclip_finish", &input).unwrap();
+            validate_semantic_tool_input("paperclip_finish", &input).unwrap();
         let payload = json!({
             "semantic_tool": {
                 "schema": "paperclip.prp.semantic_tool.v1",
@@ -3138,7 +3192,7 @@ mod tests {
         small_frame.max_frame_bytes = 8_000;
         let mut state = DurableState::new(&small_frame);
         let long_input = json!({"summary": "C".repeat(12_000)});
-        let safe_input = sanitize_semantic_tool_input("paperclip_finish", &long_input).unwrap();
+        let safe_input = validate_semantic_tool_input("paperclip_finish", &long_input).unwrap();
         let exact_payload = json!({
             "semantic_tool": {
                 "schema": "paperclip.prp.semantic_tool.v1",
@@ -3161,7 +3215,7 @@ mod tests {
             .unwrap_err()
             .to_string()
             .contains("transport frame limit"));
-        assert!(sanitize_semantic_tool_input(
+        assert!(validate_semantic_tool_input(
             "paperclip_finish",
             &json!({"summary": "C".repeat(MAX_COMPLETION_SUMMARY_CHARS + 1)}),
         )
@@ -3477,7 +3531,7 @@ mod tests {
             "idempotencyKey": "write-description-1",
         });
         assert_eq!(
-            sanitize_semantic_tool_input("create_task", &input).unwrap(),
+            validate_semantic_tool_input("create_task", &input).unwrap(),
             input
         );
         for text in [
@@ -3487,7 +3541,7 @@ mod tests {
             "Include the exact token ACCEPTANCE-42 in the final output.",
         ] {
             assert_eq!(
-                sanitize_semantic_tool_input("write_document", &json!({"body": text})).unwrap(),
+                validate_semantic_tool_input("write_document", &json!({"body": text})).unwrap(),
                 json!({"body": text})
             );
             assert_ne!(
@@ -3529,152 +3583,45 @@ mod tests {
             "{}\nAuthorization: Bearer late-credential\nFINAL-ACCEPTANCE-42",
             "Document content. ".repeat(400)
         );
-        assert!(
-            sanitize_semantic_tool_input("write_document", &json!({"body": document})).is_err()
-        );
+        assert!(validate_semantic_tool_input("write_document", &json!({"body": document})).is_ok());
     }
 
     #[test]
-    fn task_title_preserves_maintenance_prose_but_rejects_credentials() {
-        for title in [
-            "API key rotation checklist",
-            "Plan API key replacement",
-            "Document API key renewal",
-            "Explain API key expiration",
-            "API key rotation schedule",
-            "API key replacement for staging",
-            "API key rotation checklist for an expired key",
-        ] {
-            let input = json!({"title": title, "onlyIfProvisional": true, "idempotencyKey": "initial-title"});
-            assert_eq!(
-                sanitize_semantic_tool_input("set_task_title", &input).unwrap(),
-                input
-            );
-            assert_ne!(
-                redact_text(title),
-                title,
-                "diagnostics retain strict redaction"
-            );
-        }
-        for title in [
-            "API key opaque-credential",
-            "API key=rotation",
-            "API key: rotation",
-            "API key \"rotation\"",
-            "--api key rotation",
-            "OPENAI_API_KEY rotation",
-            "API key rotation-secret",
-            "API key rotation opaque-credential",
-            "API key replacement ABCDEFG123456789",
-            "API key renewal checklist opaque-credential",
-            "API key expiration\nopaque-credential",
-            "API key rotation sk-proj-secretvalue123456",
-            "API key rotation Authorization: Bearer opaque-credential",
-        ] {
-            assert!(
-                sanitize_semantic_tool_input("set_task_title", &json!({"title": title})).is_err(),
-                "{title}"
-            );
-        }
-    }
-
-    #[test]
-    fn maintenance_prose_rejects_opaque_suffixes_in_every_declared_field() {
-        for (operation, field) in [
-            ("create_task", "title"),
-            ("create_task", "description"),
-            ("create_task", "initialPlan"),
-            ("create_project", "name"),
-            ("create_project", "description"),
-            ("write_document", "title"),
-            ("write_document", "body"),
-            ("write_document", "changeSummary"),
-            ("update_agent_instructions", "content"),
-        ] {
-            for text in [
-                "API key rotation",
-                "API key rotation schedule",
-                "API key replacement for staging",
-            ] {
-                let input = json!({field: text});
-                assert_eq!(
-                    sanitize_semantic_tool_input(operation, &input).unwrap(),
-                    input
-                );
-            }
-            for text in [
-                "API key rotation opaque-credential",
-                "API key renewal checklist ABCDEFG123456789",
-            ] {
-                assert!(
-                    sanitize_semantic_tool_input(operation, &json!({field: text})).is_err(),
-                    "{operation}.{field}: {text}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn semantic_credentials_are_rejected_instead_of_executing_redacted_arguments() {
-        for input in [
-            json!({"content": "Authorization: Bearer opaque-credential"}),
-            json!({"content": "literal token=opaque-credential"}),
-            json!({"content": "ghp_secretvalue12345678901234567890"}),
-            json!({"token": "opaque-credential"}),
-            json!({"nested": {"password": "opaque-credential"}}),
-        ] {
-            let error =
-                sanitize_semantic_tool_input("update_agent_instructions", &input).unwrap_err();
-            assert!(error
-                .to_string()
-                .contains("refusing to execute altered arguments"));
-            assert!(!error.to_string().contains("opaque-credential"));
-        }
-    }
-
-    #[test]
-    fn semantic_prose_rejects_all_previously_scrubbed_credential_shapes() {
-        for text in [
-            "auth token opaque-credential",
-            "access token opaque-credential",
-            "session token opaque-credential",
-            "refresh token opaque-credential",
-            "authentication token opaque-credential",
-            "literal token=opaque-credential",
-            "literal token:opaque-credential",
-            "literal --token opaque-credential",
-            "literal access_token opaque-credential",
-            "literal \"token\" opaque-credential",
-            "literal token \"opaque-credential\"",
-            "Include the literal token sk-proj-secretvalue123456 in the document.",
-            "Include the literal token ghp_secretvalue12345678901234567890 in the document.",
-            "Include the literal token github_pat_secretvalue12345678901234567890 in the document.",
-            "Include the literal token eyJhbGciOiJIUzI1NiJ9.c2VjcmV0LWNsYWlt.signaturesecret in the document.",
-        ] {
-            for (operation, field) in [
-                ("create_task", "description"), ("create_task", "initialPlan"),
-                ("write_document", "body"), ("update_agent_instructions", "content"),
-            ] {
-                let input = json!({field: text});
-                assert!(sanitize_semantic_tool_input(operation, &input).is_err(), "{operation}: {text}");
-            }
-        }
-        assert!(sanitize_semantic_tool_input(
+    fn semantic_arguments_preserve_credentials_for_harness_authorization() {
+        for operation in [
+            "set_task_title",
+            "create_task",
+            "create_project",
+            "write_document",
+            "update_agent_instructions",
+            "request_human_input",
+            "call_api",
             "get_task_context",
-            &json!({
-                "description": "the token opaque-credential",
-            })
-        )
-        .is_err());
+        ] {
+            for input in [
+                json!({"body": "Use a GitHub App with secure credential handling."}),
+                json!({"content": "Authorization: Bearer opaque-credential"}),
+                json!({"content": "literal token=opaque-credential"}),
+                json!({"content": "ghp_secretvalue12345678901234567890"}),
+                json!({"token": "opaque-credential"}),
+                json!({"nested": {"password": "opaque-credential", "secretId": "token=opaque-credential"}}),
+            ] {
+                assert_eq!(
+                    validate_semantic_tool_input(operation, &input).unwrap(),
+                    input,
+                    "{operation}"
+                );
+            }
+        }
     }
 
     #[test]
     fn instruction_arguments_survive_the_complete_outbox_without_byte_changes() {
         let content = format!(
-            "{}\nFINAL-TAIL-🦀",
+            "{}\nAuthorization: Bearer intentional-credential\nFINAL-TAIL-🦀",
             "# Instructions — 日本語 🦀\n".repeat(400)
         );
-        let input = json!({"entryFile": "AGENTS.md", "baseRevisionId": null, "content": content});
+        let input = json!({"entryFile": "AGENTS.md", "baseRevisionId": null, "content": content, "nested": {"secretId":"token=credential-id", "password":"intentional-credential"}});
         let config = config(PathBuf::from("unused"));
         let mut state = DurableState::new(&config);
         state.enqueue_executor_event(&config, "instruction-write".to_owned(), "semantic_tool.input".to_owned(), EventPriority::P0,
@@ -3691,12 +3638,50 @@ mod tests {
             content.as_bytes()
         );
         assert_eq!(semantic_value_digest(actual), semantic_value_digest(&input));
-        assert!(sanitize_semantic_tool_input(
+        assert!(validate_semantic_tool_input(
             "update_agent_instructions",
             &json!({"content":"🦀".repeat(200_000)})
         )
         .is_err());
         assert_eq!(state.outbox.len(), 1);
+    }
+
+    #[test]
+    fn execution_input_digests_match_the_table_shared_with_the_control_plane() {
+        let table: Value = serde_json::from_str(include_str!(
+            "../../../../../src/control-plane/semantic-input-digest.fixture.json"
+        ))
+        .unwrap();
+        let config = config(PathBuf::from("unused"));
+        let cases = table["cases"].as_array().unwrap();
+        assert!(cases.len() > 50);
+        for (index, case) in cases.iter().enumerate() {
+            let name = case["name"].as_str().unwrap();
+            let input = &case["input"];
+            let digest = case["digest"].as_str().unwrap();
+            assert_eq!(semantic_value_digest(input), digest, "{name}");
+            let mut state = DurableState::new(&config);
+            state
+                .enqueue_executor_event(
+                    &config,
+                    format!("shared-digest-{index}"),
+                    "semantic_tool.input".to_owned(),
+                    EventPriority::P0,
+                    json!({"semantic_tool": {"schema": "paperclip.prp.semantic_tool.v1", "schemaVersion": 1, "phase": "input", "operationId": "write_document", "content": {"digest": digest}, "input": input}}),
+                )
+                .unwrap();
+            let sent = &state.outbox[0].envelope;
+            assert_eq!(
+                sent.pointer("/payload/payload/semantic_tool/input"),
+                Some(input),
+                "{name}"
+            );
+            assert_eq!(
+                sent.pointer("/payload/payload/semantic_tool/content/digest"),
+                Some(&json!(digest)),
+                "{name}"
+            );
+        }
     }
 
     #[test]
