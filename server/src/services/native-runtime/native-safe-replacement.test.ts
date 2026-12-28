@@ -40,7 +40,7 @@ import {
   getEmbeddedPostgresTestSupport,
   startEmbeddedPostgresTestDatabase,
 } from "../../__tests__/helpers/embedded-postgres.js";
-import { reconcileSafeNativeReplacements } from "./native-safe-replacement.js";
+import { reconcileSafeNativeReplacements, uncertainGrokActions } from "./native-safe-replacement.js";
 import { reconcileAbandonedExecutionControl } from "../execution-control-reconciliation.js";
 import {
   canonicalProviderEventsFromAcpxRuntimeEvent,
@@ -1322,3 +1322,42 @@ const support = externalDatabaseUrl
     });
   },
 );
+
+describe("uncertainGrokActions", () => {
+  const history = (count: number, operation: string) => Array.from({ length: count }, (_, i) => [
+    { eventType: "tool.execution.started", payload: { executionId: `call-${i}`, name: "use_tool" } },
+    { eventType: "tool.execution.progressed", payload: { executionId: `call-${i}`, progress: `paperclip__${operation}` } },
+    { eventType: "tool.execution.completed", payload: { executionId: `call-${i}` } },
+  ]).flat();
+  const receipts = (count: number) => Object.fromEntries(
+    Array.from({ length: count }, (_, i) => [`receipt-${i}`, { operationId: "report_progress" }]));
+
+  // Counts array elements visited instead of timing, so a slow machine cannot fail it.
+  function elementsVisited(work: () => void) {
+    const original = Array.prototype[Symbol.iterator];
+    let visited = 0;
+    Array.prototype[Symbol.iterator] = function (this: unknown[]) {
+      visited += this.length;
+      return original.call(this);
+    } as typeof original;
+    try { work(); } finally { Array.prototype[Symbol.iterator] = original; }
+    return visited;
+  }
+
+  it.each(["read_document", "report_progress"])("groups a history of repeated %s calls in linear time", (operation) => {
+    const visits = [64, 128, 256, 512].map((count) => {
+      const events = history(count, operation);
+      const recorded = operation === "report_progress" ? receipts(count) : {};
+      let uncertain: string[] = ["not run"];
+      const visited = elementsVisited(() => { uncertain = uncertainGrokActions(events, recorded); });
+      expect(uncertain).toEqual([]);
+      return visited / count;
+    });
+    expect(Math.max(...visits)).toBeLessThanOrEqual(visits[0]! * 1.1);
+  });
+
+  it("still holds a long history with one write that has no server record", () => {
+    expect(uncertainGrokActions(history(512, "report_progress"), receipts(511)))
+      .toEqual([expect.stringContaining("calls: 512, server records: 511")]);
+  });
+});

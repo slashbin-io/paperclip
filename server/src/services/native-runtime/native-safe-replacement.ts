@@ -49,7 +49,7 @@ const GROK_TOOL_EVENTS = ["tool.execution.started", "tool.execution.progressed",
  * settled per operation: the announced calls and the run's receipts must be
  * equal in number. The terminal run can no longer commit another receipt.
  */
-function uncertainGrokActions(
+export function uncertainGrokActions(
   events: Array<{ eventType: string; payload: Record<string, unknown> }>,
   semanticReceipts: Record<string, unknown>,
 ): string[] {
@@ -73,7 +73,11 @@ function uncertainGrokActions(
       ? /^([\w.-]+__[\w.-]+)(?=$|: | \()/.exec(progress ?? "")?.[1]
       : undefined;
     const operation = target?.startsWith("paperclip__") ? target.slice("paperclip__".length) : undefined;
-    if (operation) announced.set(operation, [...(announced.get(operation) ?? []), id]);
+    if (operation) {
+      const ids = announced.get(operation);
+      if (ids) ids.push(id);
+      else announced.set(operation, [id]);
+    }
     if (operation && (GROK_PAPERCLIP_READS.has(operation) || RECEIPTED_WRITE_OPERATIONS.has(operation))) continue;
     uncertain.push(`${target ?? wireName ?? "unannounced tool call"} (${id})`);
   }
