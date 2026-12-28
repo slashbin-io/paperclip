@@ -203,4 +203,63 @@ const support = await getEmbeddedPostgresTestSupport();
     const [row] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, blocked.id));
     expect(row!.processPid).toBe(GONE);
   });
+
+  it("reaches the older owner behind more than a page of newer released runs", async () => {
+    const owner = await company();
+    const older = await run(owner, { processPid: GONE, processGroupId: GONE, createdAt: ago(3000), finishedAt: ago(2900) });
+    for (let i = 0; i < 30; i += 1) {
+      const newer = await stuck(owner);
+      await db.insert(heartbeatRunEvents).values({ companyId: owner.companyId, runId: newer.id, agentId: owner.agentId,
+        seq: 1, eventType: STOPPED_SESSION_RELEASED_EVENT, createdAt: ago(50) });
+    }
+    const first = await refused(owner);
+    const verified: string[] = [];
+    const sweep = (gone: boolean) => releaseStoppedNativeSessions(db, now, { since, verifyStoppedSession: async (candidate) => {
+      verified.push(candidate.id);
+      return gone ? { evidence: {}, retire: () => true } : null;
+    } });
+    for (let i = 0; i < 3; i += 1) await sweep(false);
+    expect(verified).toEqual([older.id, older.id, older.id]);
+    expect(await alarms()).toMatchObject([{ status: "active", sourceIssueId: first.issueId,
+      evidence: { runId: first.id, blockingRunIds: [older.id] } }]);
+    expect(await sweep(true)).toMatchObject({ released: 1, alarmed: 0 });
+    expect(await alarms()).toMatchObject([{ status: "resolved" }]);
+  }, 30_000);
+
+  it("reaches every owner over repeated sweeps when more than a page cannot be proven", async () => {
+    const owner = await company();
+    const older = await run(owner, { processPid: GONE, processGroupId: GONE, createdAt: ago(3000), finishedAt: ago(2900) });
+    for (let i = 0; i < 60; i += 1) await stuck(owner);
+    await refused(owner);
+    const verified = new Set<string>();
+    let largest = 0;
+    for (let i = 0; i < 3; i += 1) {
+      const { scanned } = await releaseStoppedNativeSessions(db, now, { since, verifyStoppedSession: async (candidate) => {
+        verified.add(candidate.id);
+        return candidate.id === older.id ? { evidence: {}, retire: () => true } : null;
+      } });
+      largest = Math.max(largest, scanned);
+      const rows = await alarms();
+      expect(rows).toHaveLength(1);
+      expect(rows[0]!.status).toBe("active");
+    }
+    expect(largest).toBe(25);
+    expect(verified.size).toBe(61);
+    expect(await events(older.id, STOPPED_SESSION_RELEASED_EVENT)).toBe(1);
+  }, 30_000);
+
+  it("keeps the alarm while another provider of the company is still locked", async () => {
+    const owner = await company();
+    const acpx = await stuck(owner);
+    const codex = await run(owner, { processPid: GONE, processGroupId: GONE }, "codex");
+    await refused(owner, ago(90));
+    await run(owner, { errorCode: "native_session_cleanup_quarantined", createdAt: ago(80), finishedAt: ago(80) }, "codex");
+    const releasing = (...ids: string[]) => releaseStoppedNativeSessions(db, now, { since, verifyStoppedSession: async (candidate) =>
+      ids.includes(candidate.id) ? { evidence: {}, retire: () => true } : null });
+    expect(await releasing()).toMatchObject({ released: 0, alarmed: 1 });
+    expect(await releasing(codex.id)).toMatchObject({ released: 1 });
+    expect(await alarms()).toMatchObject([{ status: "active" }]);
+    expect(await releasing(acpx.id)).toMatchObject({ released: 1 });
+    expect(await alarms()).toMatchObject([{ status: "resolved" }]);
+  });
 });

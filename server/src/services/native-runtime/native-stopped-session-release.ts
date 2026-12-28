@@ -1,4 +1,4 @@
-import { and, desc, eq, gte, inArray, isNotNull, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, gte, inArray, isNotNull, lte, ne, or, sql } from "drizzle-orm";
 import {
   heartbeatRunEvents,
   heartbeatRuns,
@@ -17,6 +17,7 @@ import {
 } from "../native-local-process-stop.js";
 
 type Run = typeof heartbeatRuns.$inferSelect;
+type Refusal = Pick<Run, "id" | "companyId" | "agentId" | "nativeIssueId" | "finishedAt">;
 const LOCAL_PROCESS_STOPPED = "native.local_process_stopped";
 
 export const STOPPED_SESSION_RELEASED_EVENT = "native.stopped_conversation_verified";
@@ -53,6 +54,9 @@ async function recordStop(db: Db, runId: string) {
   });
 }
 
+/** Where the last bounded sweep stopped, so a later one reaches every other owner. */
+let cursor: string | null = null;
+
 /**
  * A failed session close leaves an in-memory lock that refuses every later run
  * for the same company and provider. Release it once the old process is proven
@@ -60,6 +64,11 @@ async function recordStop(db: Db, runId: string) {
  *
  * This never replays the stopped run. The lock lives in this server process, so
  * only runs that finished since it started can hold one.
+ *
+ * Each sweep proves at most BATCH runs. Released runs leave the queue in SQL,
+ * before that limit, and the rest are visited in rotation, so neither released
+ * nor unprovable runs can hide the lock's owner. The alarm is decided from every
+ * unreleased owner in the database, never from the page this sweep happened to see.
  */
 export async function releaseStoppedNativeSessions(
   db: Db,
@@ -73,17 +82,94 @@ export async function releaseStoppedNativeSessions(
   },
 ) {
   const since = options.since ?? processStartedAt();
-  const refusals = await db.select().from(heartbeatRuns).where(and(
+  const refused = refusedSinceRelease(since);
+  const due = and(possibleOwner(since), or(refused, and(
+    sql`${releasedAt} is null`,
+    lte(heartbeatRuns.finishedAt, new Date(now.getTime() - SETTLE_MS)),
+    gte(heartbeatRuns.finishedAt, new Date(now.getTime() - UNPROMPTED_WINDOW_MS)),
+  )));
+  const page = (after: string | null, upTo: string | null, limit: number) => db
+    .select({ run: heartbeatRuns, releasedBefore: sql<boolean>`${releasedAt} is not null` })
+    .from(heartbeatRuns)
+    .where(and(due, after ? gt(heartbeatRuns.id, after) : undefined, upTo ? lte(heartbeatRuns.id, upTo) : undefined))
+    .orderBy(asc(heartbeatRuns.id)).limit(limit);
+  const candidates = await page(cursor, null, BATCH);
+  if (cursor && candidates.length < BATCH) candidates.push(...await page(null, cursor, BATCH - candidates.length));
+  cursor = candidates.at(-1)?.run.id ?? null;
+
+  let released = 0;
+  // Refused again after an earlier release: that release did not clear the lock.
+  const releasedAgain: Run[] = [];
+  for (const { run, releasedBefore } of candidates) {
+    try {
+      if (!(await hasNativeLocalProcessStop(db, run.companyId, run.id))) await recordStop(db, run.id);
+      const stopped = await options.verifyStoppedSession(run);
+      if (!stopped?.retire()) continue;
+      await appendHeartbeatRunEvent(db, {
+        companyId: run.companyId, runId: run.id, agentId: run.agentId,
+        eventType: STOPPED_SESSION_RELEASED_EVENT, stream: "system", level: "info",
+        message: "The stopped runner and provider are gone. New runs are admitted; nothing was replayed.",
+        payload: stopped.evidence,
+      });
+      released += 1;
+      if (releasedBefore) releasedAgain.push(run);
+    } catch (error) {
+      logger.warn({ err: error, runId: run.id }, "stopped native session could not be released; it will be retried");
+    }
+  }
+
+  let alarmed = 0;
+  // The newest refusal of each company and provider stands for the earlier ones.
+  const refusals = await db.selectDistinctOn([heartbeatRuns.companyId, providerKindSql], {
+    id: heartbeatRuns.id, companyId: heartbeatRuns.companyId, agentId: heartbeatRuns.agentId,
+    nativeIssueId: heartbeatRuns.nativeIssueId, finishedAt: heartbeatRuns.finishedAt,
+    kind: sql<string | null>`${providerKindSql}`,
+  }).from(heartbeatRuns).where(and(isRefusal(since), isNotNull(heartbeatRuns.nativeIssueId)))
+    .orderBy(heartbeatRuns.companyId, providerKindSql, desc(heartbeatRuns.finishedAt));
+  for (const companyId of new Set(refusals.map((refusal) => refusal.companyId))) {
+    try {
+      const locked: { refusal: Refusal; owners: string[] }[] = [];
+      for (const refusal of refusals.filter((entry) => entry.companyId === companyId)) {
+        const blocking = and(
+          possibleOwner(since), eq(heartbeatRuns.companyId, companyId), ne(heartbeatRuns.id, refusal.id),
+          lte(heartbeatRuns.createdAt, refusal.finishedAt!),
+          refusal.kind === null ? undefined : sql`${providerKindSql} = ${refusal.kind}`,
+        );
+        const pending = await db.select({ id: heartbeatRuns.id }).from(heartbeatRuns)
+          .where(and(blocking, refused)).orderBy(asc(heartbeatRuns.finishedAt)).limit(BATCH);
+        const owners = [...pending, ...releasedAgain.filter((run) => run.companyId === companyId &&
+          (refusal.kind === null || providerKind(run) === refusal.kind))].map((run) => run.id);
+        const known = owners.length > 0 ||
+          (await db.select({ id: heartbeatRuns.id }).from(heartbeatRuns).where(blocking).limit(1)).length > 0;
+        if (owners.length > 0 || !known) locked.push({ refusal, owners });
+      }
+      locked.sort((a, b) => b.refusal.finishedAt!.getTime() - a.refusal.finishedAt!.getTime());
+      if (!locked[0]) await resolveAlarm(db, companyId);
+      else if (await raiseAlarm(db, locked[0].refusal, locked[0].owners)) alarmed += 1;
+    } catch (error) {
+      logger.error({ err: error, companyId }, "native session lock alarm could not be recorded; it will be retried");
+    }
+  }
+  return { scanned: candidates.length, released, alarmed };
+}
+
+const providerKindSql = sql`${heartbeatRuns.runnerProfileJson} #>> '{nativeExecutionInput,provider,kind}'`;
+
+const releasedAt = sql`(select max(e.created_at) from heartbeat_run_events e
+  where e.company_id = "heartbeat_runs"."company_id" and e.run_id = "heartbeat_runs"."id"
+    and e.event_type = ${STOPPED_SESSION_RELEASED_EVENT})`;
+
+function isRefusal(since: Date) {
+  return and(
     eq(heartbeatRuns.runtimeMode, "native"),
     eq(heartbeatRuns.errorCode, REFUSED),
     inArray(heartbeatRuns.status, STOPPED_STATUSES),
     gte(heartbeatRuns.finishedAt, since),
-  )).orderBy(desc(heartbeatRuns.finishedAt)).limit(BATCH);
+  );
+}
 
-  const releasedAt = sql<string | null>`(
-    select (extract(epoch from max(e.created_at)) * 1000)::text from heartbeat_run_events e
-    where e.run_id = "heartbeat_runs"."id" and e.event_type = ${STOPPED_SESSION_RELEASED_EVENT})`;
-  const candidates = await db.select({ run: heartbeatRuns, releasedAt }).from(heartbeatRuns).where(and(
+function possibleOwner(since: Date) {
+  return and(
     eq(heartbeatRuns.runtimeMode, "native"),
     inArray(heartbeatRuns.status, STOPPED_STATUSES),
     gte(heartbeatRuns.finishedAt, since),
@@ -91,68 +177,27 @@ export async function releaseStoppedNativeSessions(
     isNotNull(heartbeatRuns.runnerInstanceId),
     // A refused run never launched a process, so it can never be the lock's owner.
     sql`(${heartbeatRuns.processPid} is not null or exists (
-      select 1 from heartbeat_run_events e where e.run_id = "heartbeat_runs"."id"
+      select 1 from heartbeat_run_events e
+      where e.company_id = "heartbeat_runs"."company_id" and e.run_id = "heartbeat_runs"."id"
         and e.event_type in (${PROCESS_START_REQUESTED}, ${PROCESS_IDENTITY_RECORDED}, ${LOCAL_PROCESS_STOPPED})))`,
-  )).orderBy(desc(heartbeatRuns.finishedAt)).limit(BATCH);
-
-  let released = 0;
-  const unresolved: Run[] = [];
-  for (const candidate of candidates) {
-    const { run } = candidate;
-    const finished = run.finishedAt!.getTime();
-    const lastRelease = candidate.releasedAt ? Number(candidate.releasedAt) : null;
-    const refused = refusals.some((refusal) => blocks(run, refusal) &&
-      (lastRelease === null || refusal.finishedAt!.getTime() > lastRelease));
-    if (lastRelease !== null && !refused) continue;
-    const age = now.getTime() - finished;
-    if (!refused && (age < SETTLE_MS || age > UNPROMPTED_WINDOW_MS)) continue;
-    try {
-      if (!(await hasNativeLocalProcessStop(db, run.companyId, run.id))) await recordStop(db, run.id);
-      const stopped = await options.verifyStoppedSession(run);
-      if (stopped?.retire()) {
-        await appendHeartbeatRunEvent(db, {
-          companyId: run.companyId, runId: run.id, agentId: run.agentId,
-          eventType: STOPPED_SESSION_RELEASED_EVENT, stream: "system", level: "info",
-          message: "The stopped runner and provider are gone. New runs are admitted; nothing was replayed.",
-          payload: stopped.evidence,
-        });
-        released += 1;
-        // Refused again after an earlier release: that release did not clear the lock.
-        if (lastRelease !== null) unresolved.push(run);
-        continue;
-      }
-    } catch (error) {
-      logger.warn({ err: error, runId: run.id }, "stopped native session could not be released; it will be retried");
-    }
-    if (refused) unresolved.push(run);
-  }
-
-  let alarmed = 0;
-  for (const companyId of new Set(refusals.map((refusal) => refusal.companyId))) {
-    // Newest first: one alarm covers every refusal already seen.
-    const refusal = refusals.find((run) => run.companyId === companyId && run.nativeIssueId);
-    if (!refusal) continue;
-    try {
-      const owners = unresolved.filter((run) => blocks(run, refusal));
-      const known = candidates.some(({ run }) => blocks(run, refusal));
-      if (owners.length === 0 && known) {
-        await resolveAlarm(db, companyId);
-        continue;
-      }
-      if (await raiseAlarm(db, refusal, owners)) alarmed += 1;
-    } catch (error) {
-      logger.error({ err: error, runId: refusal.id }, "native session lock alarm could not be recorded; it will be retried");
-    }
-  }
-  return { scanned: candidates.length, released, alarmed };
+  );
 }
 
-/** The runner locks a whole company and provider, not one agent or task. */
-function blocks(owner: Run, refusal: Run) {
-  const kind = providerKind(refusal);
-  return owner.id !== refusal.id && owner.companyId === refusal.companyId &&
-    owner.createdAt.getTime() <= refusal.finishedAt!.getTime() &&
-    (kind === null || providerKind(owner) === kind);
+/**
+ * A later run was refused by this run's lock and nothing has released it since.
+ * The runner locks a whole company and provider, not one agent or task.
+ */
+function refusedSinceRelease(since: Date) {
+  return sql`exists (
+    select 1 from heartbeat_runs refusal
+    where refusal.company_id = "heartbeat_runs"."company_id" and refusal.id <> "heartbeat_runs"."id"
+      and refusal.runtime_mode = 'native' and refusal.error_code = ${REFUSED}
+      and refusal.status in ${STOPPED_STATUSES}
+      and refusal.finished_at >= ${since.toISOString()}::timestamptz
+      and refusal.finished_at >= "heartbeat_runs"."created_at"
+      and refusal.finished_at > coalesce(${releasedAt}, '-infinity'::timestamptz)
+      and coalesce(refusal.runner_profile_json #>> '{nativeExecutionInput,provider,kind}', ${providerKindSql})
+        is not distinct from ${providerKindSql})`;
 }
 
 async function latestAlarm(db: Db, companyId: string) {
@@ -173,7 +218,7 @@ async function resolveAlarm(db: Db, companyId: string) {
   });
 }
 
-async function raiseAlarm(db: Db, refusal: Run, owners: Run[]) {
+async function raiseAlarm(db: Db, refusal: Refusal, owners: string[]) {
   const previous = await latestAlarm(db, refusal.companyId);
   if (previous && (["active", "escalated"].includes(previous.status) ||
       previous.createdAt >= refusal.finishedAt!)) return false;
@@ -191,7 +236,7 @@ async function raiseAlarm(db: Db, refusal: Run, owners: Run[]) {
       returnOwnerAgentId: refusal.agentId,
       cause: STOPPED_SESSION_ALARM_CAUSE,
       fingerprint: `${STOPPED_SESSION_ALARM_CAUSE}:${refusal.id}`,
-      evidence: { runId: refusal.id, blockingRunIds: owners.map((run) => run.id) },
+      evidence: { runId: refusal.id, blockingRunIds: owners },
       nextAction: "New runs are refused because an earlier session's process could not be verified as stopped. " +
         "Check that process, then restart the server when no run is active.",
       wakePolicy: null,
@@ -200,7 +245,7 @@ async function raiseAlarm(db: Db, refusal: Run, owners: Run[]) {
     });
   });
   logger.error(
-    { companyId: refusal.companyId, refusedRunId: refusal.id, blockingRunIds: owners.map((run) => run.id) },
+    { companyId: refusal.companyId, refusedRunId: refusal.id, blockingRunIds: owners },
     "native session lock needs an operator: new runs are being refused",
   );
   return true;

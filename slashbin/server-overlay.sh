@@ -25,6 +25,7 @@ SERVER_FILES=(
   routes/projects.ts
   services/heartbeat.ts
   services/native-runtime/native-stopped-session-release.ts
+  services/native-runtime/native-session-executor.ts
   services/execution-recovery-resolution.ts
   services/activity-log.ts
   agent-run-cancellation.ts
