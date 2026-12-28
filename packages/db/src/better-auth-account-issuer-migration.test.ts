@@ -138,8 +138,59 @@ describeEmbeddedPostgres("historical issuer migration and patched provider ident
   }, 30_000);
 });
 
-describeEmbeddedPostgres("provider identity migration with duplicate legacy keys", () => {
-  it("rejects ambiguous provider/account keys without changing legacy rows", async () => {
+describeEmbeddedPostgres("provider identity migration and duplicate provider/account keys", () => {
+  // 0230 derives the issuer from the provider alone, and Better Auth 1.7.0-1.7.2
+  // wrote the same constant. One provider therefore means one issuer, so the
+  // (issuer, account_id) index already kept (provider_id, account_id) unique.
+  it("cannot meet a duplicate in a database that went through 0230", async () => {
+    const database = await startEmbeddedPostgresTestDatabase("paperclip-account-reachable-");
+    const sql = postgres(database.connectionString, { max: 1 });
+    try {
+      await sql`DROP INDEX "account_provider_account_id_uq"`;
+      await sql`ALTER TABLE "account" DROP COLUMN "issuer"`;
+      const userId = randomUUID();
+      await sql`INSERT INTO "user" ("id", "name", "email", "created_at", "updated_at")
+        VALUES (${userId}, 'Legacy User', 'legacy@example.com', now(), now())`;
+      const providers = ["credential", "github"];
+      const duplicateIds: string[] = [];
+      for (const provider of providers) {
+        const duplicateId = randomUUID();
+        duplicateIds.push(duplicateId);
+        await sql`INSERT INTO "account" ("id", "account_id", "provider_id", "user_id", "password", "created_at", "updated_at")
+          VALUES (${randomUUID()}, 'same-subject', ${provider}, ${userId}, 'hash-kept', now(), now()),
+                 (${duplicateId}, 'same-subject', ${provider}, ${userId}, 'hash-duplicate', now(), now())`;
+      }
+
+      // Duplicates older than the issuer column stop at 0230, before 0302 exists.
+      await expect(applySqlMigration(sql, MIGRATION_FILE))
+        .rejects.toMatchObject({ code: "23505", constraint_name: UNIQUE_INDEX });
+      await sql`DELETE FROM "account" WHERE "id" IN ${sql(duplicateIds)}`;
+      await applySqlMigration(sql, MIGRATION_FILE);
+
+      // After 0230, a second row with the issuer the library writes is refused.
+      for (const provider of providers) {
+        const issuer = provider === "credential" ? CREDENTIAL_ISSUER : `${OAUTH_ISSUER_PREFIX}${provider}`;
+        await expect(sql`INSERT INTO "account"
+          ("id", "issuer", "account_id", "provider_id", "user_id", "created_at", "updated_at")
+          VALUES (${randomUUID()}, ${issuer}, 'same-subject', ${provider}, ${userId}, now(), now())`)
+          .rejects.toMatchObject({ code: "23505", constraint_name: UNIQUE_INDEX });
+      }
+
+      const before = await sql`SELECT "id", "user_id", "provider_id", "issuer", "password" FROM "account" ORDER BY "id"`;
+      expect(before).toHaveLength(providers.length);
+      await applySqlMigration(sql, "0302_better_auth_account_identity.sql");
+      expect(await sql`SELECT "id", "user_id", "provider_id", "issuer", "password" FROM "account" ORDER BY "id"`)
+        .toEqual(before);
+    } finally {
+      await sql.end();
+      await database.cleanup();
+    }
+  }, 30_000);
+
+  // Hand-written issuers that neither 0230 nor Better Auth produces. If someone
+  // edits the table into this state, stopping is deliberate: merging the rows
+  // would mean choosing which password survives.
+  it("stops on hand-edited issuers and leaves every row and credential unchanged", async () => {
     const database = await startEmbeddedPostgresTestDatabase("paperclip-account-duplicates-");
     const sql = postgres(database.connectionString, { max: 1 });
     try {
