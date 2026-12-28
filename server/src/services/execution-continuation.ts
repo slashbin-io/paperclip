@@ -140,6 +140,16 @@ export async function currentContinuationOrigins(
   ];
 }
 
+/** Task writes whose whole effect commits in the same transaction as their receipt. */
+export const RECEIPTED_WRITE_OPERATIONS = new Set(["report_progress", "write_document"]);
+
+/** Identifies a saved write without copying a document body into the next prompt. */
+function writtenReference(result: Record<string, unknown>): Record<string, unknown> {
+  if (!result.document) return result;
+  const { id, key, title, latestRevisionId, latestRevisionNumber } = result.document as Record<string, unknown>;
+  return { disposition: result.disposition, documentId: id, key, title, latestRevisionId, latestRevisionNumber };
+}
+
 /** Re-read task scope at dispatch, including messages already delivered to an earlier provider session. */
 export async function buildExecutionContinuation(input: {
   db: Db;
@@ -326,8 +336,8 @@ export async function buildExecutionContinuation(input: {
       ),
     )
     .orderBy(asc(heartbeatRuns.createdAt), asc(heartbeatRuns.id));
-  const completedActions = priorRuns.flatMap((run) =>
-    Object.entries(object(object(run.result).apiToolReceipts)).flatMap(
+  const completedActions = priorRuns.flatMap((run) => [
+    ...Object.entries(object(object(run.result).apiToolReceipts)).flatMap(
       ([receiptId, receipt]) => {
         const value = object(receipt);
         return value.state === "completed" &&
@@ -343,7 +353,17 @@ export async function buildExecutionContinuation(input: {
           : [];
       },
     ),
-  );
+    // A run that did not succeed may be repeated, so name what it already wrote.
+    ...Object.entries(run.status === "succeeded" ? {} : object(object(run.result).semanticToolReceipts)).flatMap(
+      ([receiptId, receipt]) => {
+        const value = object(receipt);
+        const operationId = string(value.operationId);
+        return operationId && RECEIPTED_WRITE_OPERATIONS.has(operationId)
+          ? [{ runId: run.id, receiptId, operationId, result: writtenReference(object(value.result)) }]
+          : [];
+      },
+    ),
+  ]);
   const reconciliations = await db
     .select({
       id: issueRecoveryActions.id,
