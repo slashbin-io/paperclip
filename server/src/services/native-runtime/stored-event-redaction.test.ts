@@ -76,6 +76,10 @@ const text: Record<string, string[]> = {
 };
 const FIELDS = ["connectionstring", "connectionString", "connection_string", "connection-string", "connection string", "dbConnectionString",
   "ticket", "Ticket", "TICKET", "loginTicket", "password", "apiKey", "authorization", "authorizationBoundary", "AUTHORIZATIONBOUNDARY", "authHeader"];
+/** Every name the module treats as a credential. */
+const NAMES = ["auth", "authHeader", "x-auth", "oauth", "authentication", "authorization", "authorisation", "bearer", "password", "passwd", "passphrase", "pwd",
+  "secret", "credential", "cookie", "jwt", "token", "ticket", "api key", "api_key", "apiKey", "private-key", "accessKey", "signing_key", "encryptionKey",
+  "connection string", "connectionString", "browser_code", "login-url"];
 const SECRETS = [S, LONG];
 const leaked = (value: unknown, secrets = SECRETS) => secrets.some((secret) => JSON.stringify(value).includes(secret));
 
@@ -151,6 +155,34 @@ describe.each(CLASSES)("stored copy of %s", (_name, build) => {
     expect(failures.slice(0, 5)).toEqual([]);
   });
 
+  it("treats a credential name the same as a field, a label and a descriptor", () => {
+    const failures: string[] = [];
+    const check = (content: unknown, label: string) => {
+      const original = build(content);
+      const before = JSON.stringify(original);
+      const stored = redactStoredRunnerEvent(original);
+      if (leaked(stored, [...SECRETS, "48151623"])) failures.push(`leaked ${label}`);
+      if (!validatePrpEvent(stored).ok) failures.push(`invalid ${label}`);
+      if (JSON.stringify(original) !== before) failures.push(`changed the original ${label}`);
+    };
+    for (const name of NAMES.flatMap(casings)) {
+      check({ [name]: S }, `field ${name}`);
+      for (const label of [name, `-${name}`, `--${name}`]) {
+        for (const joined of [`${label} ${S}`, `${label}=${S}`, `${label}: ${S}`]) { check(joined, joined); check(["run", joined], `[${joined}]`); }
+        for (const list of [[label, S], [S, label], ["run", label, S, "x"], [label, 48151623], [label, { a: [S] }]]) check(list, JSON.stringify(list));
+        check({ args: [{ list: [label, S] }] }, `nested ${label}`);
+      }
+      for (const key of ["name", "key", "field", "header", "label", "id", "type", "variable", "option", "flag", "param"]) {
+        for (const pair of [{ [key]: name, value: S }, { value: S, [key]: `--${name}` }]) check(pair, JSON.stringify(pair));
+        if (key !== "param") check({ [key]: name, content: S }, `${key}=${name} without value`);
+      }
+      for (const value of [48151623, { a: S }, [S], [{ a: [48151623, null, true] }]]) for (const [position, place] of POSITIONS.slice(0, 3)) {
+        check(place({ name, value }), `${position}: ${name} ${JSON.stringify(value)}`);
+      }
+    }
+    expect(failures.slice(0, 5)).toEqual([]);
+  });
+
   it("keeps ordinary content", () => {
     const content = { title: "Notes", id: "doc.one.two", body: "Move the sign-in page to the new layout.", owner: "Sam", count: 3 };
     const original = build(content);
@@ -199,6 +231,25 @@ describe("protocol fields", () => {
       event("item.completed", { kind: "agentMessage", channel: "final", text: "Your token page is live." }),
     ]) expect(redactStoredRunnerEvent(untouched)).toEqual(untouched);
   });
+
+  it("keeps text about authors and authority", () => {
+    const original = event("item.completed", { kind: "x", author: "Sam", text: "The author has authority over the page." });
+    expect(redactStoredRunnerEvent(original)).toEqual(original);
+  });
+
+  it.each(["api ", "key ", "pass ", "private ", "access ", "x.", "sk", "api_", "://", "-----", "basic", "?code"].flatMap((hint) => ["a", "-", "_", " ", "\\", "a.", "a:", "a ", "api "].map((run) => [hint, run])))(
+    "takes linear time on %j followed by a long run of %j", (hint, run) => {
+      const time = (size: number) => {
+        const sample = event("item.completed", { kind: "x", text: hint + run.repeat(size / run.length) });
+        return Math.min(...[1, 2, 3].map(() => {
+          const started = performance.now();
+          redactStoredRunnerEvent(sample);
+          return performance.now() - started;
+        }));
+      };
+      // Four times the text may take about four times as long. The floor absorbs timer noise.
+      expect(time(32_768)).toBeLessThan(Math.max(8 * time(8_192), 25));
+    });
 
   it("stays linear on hostile text", () => {
     const started = performance.now();

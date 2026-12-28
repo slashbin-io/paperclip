@@ -1,5 +1,5 @@
 import { validatePrpEvent, type PrpEvent } from "../../vendor/paperclip-runner/index.js";
-import { REDACTED_EVENT_VALUE, sanitizeRecord } from "../../redaction.js";
+import { REDACTED_EVENT_VALUE } from "../../redaction.js";
 
 /**
  * Event families that carry what an agent wrote or read: tool arguments and
@@ -20,20 +20,25 @@ const ASSISTANT_KINDS = new Set(["agentMessage", "assistant_message"]);
  * Nothing here tries to find where a credential starts or ends. Text that
  * mentions one is dropped whole, so an unforeseen quoting, separator or
  * encoding costs a readable log line, never a stored credential.
+ *
+ * This is the only list of credential names. Field names, argument labels,
+ * descriptor labels and prose are all tested against it, so a name that counts
+ * in one place counts in every place. `auth` excludes `author` and `authority`.
  */
-const CREDENTIAL_WORD = /authorization|(?<![a-z])auth[\s_.\\"'-]*(?:header|[:=])|bearer|passw(?:or)?d|passphrase|pwd|secret|credential|cookie|jwt|token|ticket|(?:api|private|access|signing|encryption)[\s_\-.\\"']*key|connection[\s_\-.\\"']*string|browser[\s_\-.\\"']*code|login[\s_\-.\\"']*url|\bbasic\s+[a-z0-9+/=_-]{6}/i;
+const CREDENTIAL_WORD = /auth(?!or(?!i[sz]))|bearer|passw(?:or)?d|passphrase|pwd|secret|credential|cookie|jwt|token|ticket|(?:api|private|access|signing|encryption)[\s_\-.\\"']*key|connection[\s_\-.\\"']*string|browser[\s_\-.\\"']*code|login[\s_\-.\\"']*url|\bbasic\s+[a-z0-9+/=_-]{6}/i;
 const CREDENTIAL_SHAPE = new RegExp([
   String.raw`(?<![a-z0-9])(?:sk[-_]|pk_|rk_|pcgw_|gh[opusr]_|github_pat_|glpat-|xox[a-z]-|whsec_|shp[a-z]{2}_)[a-z0-9_-]`,
   String.raw`(?<![a-z0-9])akia[a-z0-9]{12}`,
   String.raw`eyJ[a-z0-9_-]{5}`,
-  String.raw`(?<![a-z0-9_-])[a-z0-9_-]{16,}\.[a-z0-9_-]{16,}\.[a-z0-9_-]{16,}`,
+  String.raw`(?<![a-z0-9_-])[a-z0-9_-]{8,}\.[a-z0-9_-]{8,}\.[a-z0-9_-]{8,}`,
   String.raw`-----\s*BEGIN`,
   String.raw`(?:[?&#;]|%3f|%26|u0026|u003f)(?:code|key|state|sig|signature)(?:=|%3d|\\*u003d)`,
   String.raw`:\/\/[^\s/@:]*:[^\s/@]*@`,
 ].join("|"), "i");
 
-/** `auth`, `authHeader`, `authorization…`; not `author` or `authority`. */
-const AUTH_KEY = /auth(?!or(?!iz))/i;
+/** A whole value shaped `a.b.c` may be a signed token of any length. */
+const DOTTED_VALUE = /^[\w-]+(?:\.[\w-]+){2,3}$/;
+const SHORT_DOTTED_NAME = /^[\w-]{1,15}(?:\.[\w-]{1,15}){2,3}$/;
 /** Fields that name what a sibling `value` holds: `{ name: "password", value }`. */
 const DESCRIPTOR_KEY = /^(?:name|key|field|header|label|id|type|variable|option|flag)$/i;
 const IDENTIFIER_KEY = /^(?:id|name|path|file|filename)$|[a-z]Id$/;
@@ -83,10 +88,6 @@ function mentionsCredential(text: string): boolean {
   return CREDENTIAL_WORD.test(text) || CREDENTIAL_SHAPE.test(text);
 }
 
-function isCredentialKey(key: string): boolean {
-  return mentionsCredential(key) || AUTH_KEY.test(key);
-}
-
 /** A tool may be called `rotate_token`; an id may not carry `token:abc`. */
 function isPlainIdentifier(value: string): boolean {
   return /^[A-Za-z0-9][A-Za-z0-9._:-]{0,239}$/.test(value)
@@ -96,10 +97,8 @@ function isPlainIdentifier(value: string): boolean {
 
 function isCredentialText(key: string, text: string): boolean {
   if (mentionsCredential(text)) return true;
-  // The shared sanitizer also blanks any whole `a.b.c` value. Short ones in a
-  // field that holds an id or a file name are ordinary.
-  if (IDENTIFIER_KEY.test(key) && /^[\w-]{1,15}(?:\.[\w-]{1,15}){2,3}$/.test(text)) return false;
-  return sanitizeRecord({ [key]: text })[key] !== text;
+  // Short dotted values in a field that holds an id or a file name are ordinary.
+  return DOTTED_VALUE.test(text) && !(IDENTIFIER_KEY.test(key) && SHORT_DOTTED_NAME.test(text));
 }
 
 function isProtocolField(walk: Walk, path: string): boolean {
@@ -129,7 +128,7 @@ function maskNode(walk: Walk, value: unknown, key: string, path: string): unknow
     const at = childPath(path, childKey);
     const boundary = at === BOUNDARY_PATH && walk.fields === SEMANTIC_TOOL_FIELDS;
     if (boundary && BOUNDARIES.has(String(child))) return [childKey, child];
-    const credentialKey = isCredentialKey(childKey);
+    const credentialKey = mentionsCredential(childKey);
     if (!credentialKey && isProtocolField(walk, at)) return [childKey, maskNode(walk, child, childKey, at)];
     // A key is normally a field name; one that is itself content is dropped.
     const storedKey = credentialKey && (/[^\w-]/.test(childKey) || CREDENTIAL_SHAPE.test(childKey))
