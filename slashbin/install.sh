@@ -4,7 +4,7 @@
 #
 # Why an overlay and not a full source build: the full build compiles a Rust runner
 # and a C native module, and our patches touch neither. They live in packages/shared,
-# packages/db (schema and migrations), ui and the few server files server-overlay.sh lists (see slashbin/PATCHES.md), so
+# packages/db (schema and migrations), ui and the few server and runner TypeScript files server-overlay.sh lists (see slashbin/PATCHES.md), so
 # every other server file, the CLI and the adapters run exactly as published.
 #
 # Usage:  slashbin/install.sh            # build + install into $PREFIX

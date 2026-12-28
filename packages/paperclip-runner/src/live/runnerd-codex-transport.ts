@@ -1755,6 +1755,23 @@ export function rehydrateRunnerdTurnNotification(
         : activeTurnId);
   const boundTurnId =
     method === "turn/completed" ? (providerTurnId ?? activeTurnId) : rawTurnId;
+  // A provider-reported failure arrives as `error`. A failure the runner itself
+  // detected (lost transport, failed state check) arrives as top-level `code`
+  // and `message`. The driver keeps only `turn.error`, so restore both there.
+  const runnerFailure = {
+    ...(typeof rawParams.code === "string" ? { code: rawParams.code } : {}),
+    ...(typeof rawParams.message === "string"
+      ? { message: rawParams.message }
+      : {}),
+  };
+  const reportedError =
+    rawTurn.error === undefined ? rawParams.error : rawTurn.error;
+  const turnError =
+    method === "turn/completed" &&
+    (reportedError === undefined || reportedError === null) &&
+    Object.keys(runnerFailure).length > 0
+      ? runnerFailure
+      : reportedError;
   return {
     ...rawParams,
     // A canonical runnerd terminal is bound by the authenticated PRP envelope.
@@ -1768,9 +1785,7 @@ export function rehydrateRunnerdTurnNotification(
       ...(rawTurn.status === undefined && rawParams.status !== undefined
         ? { status: rawParams.status }
         : {}),
-      ...(rawTurn.error === undefined && rawParams.error !== undefined
-        ? { error: rawParams.error }
-        : {}),
+      ...(turnError === undefined ? {} : { error: turnError }),
     },
   };
 }
