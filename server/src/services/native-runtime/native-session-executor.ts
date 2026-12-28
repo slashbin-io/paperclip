@@ -6018,6 +6018,27 @@ export function nativeProviderUsageLimitFromEvent(
   );
 }
 
+/**
+ * Grok reports HTTP 429 over ACP as the fixed message "Rate limited". acpx drops
+ * the numeric code and Grok sends no retry time, so the message of a committed
+ * ACPX terminal is the only signal that survives.
+ */
+export function nativeProviderRateLimitFromEvent(
+  event: Pick<PrpEvent, "sourceKind" | "eventType" | "payload">,
+  provider: { kind: string; agent?: string },
+): boolean {
+  const payload = record(event.payload);
+  return (
+    provider.kind === "acpx" &&
+    provider.agent === "grok" &&
+    event.sourceKind === "runner" &&
+    event.eventType === "turn.failed" &&
+    payload.provider === "acpx" &&
+    payload.status === "failed" &&
+    record(payload.error).message === "Rate limited"
+  );
+}
+
 export function nativeSessionFailureDisposition(
   attempt: number,
   now = new Date(),
@@ -6033,7 +6054,9 @@ export function nativeSessionFailureDisposition(
     sourceFailureCode === "native_current_wake_comments_changed_after_read" ||
     sourceFailureCode === "native_session_cleanup_quarantined" ||
     sourceFailureCode === "native_adopted_runner_authentication_timeout" ||
-    sourceFailureCode === "native_provider_usage_limit";
+    sourceFailureCode === "native_provider_usage_limit" ||
+    // Never resumed in place: only safe replacement may continue it, later.
+    sourceFailureCode === "native_provider_rate_limited";
   const exhausted = permanentFailure || attempt >= 3;
   return {
     phase: exhausted
@@ -6079,6 +6102,7 @@ export function nativeSessionFailureSourceCode(
   | "native_provider_terminal_failed"
   | "native_provider_approval_required"
   | "native_provider_usage_limit"
+  | "native_provider_rate_limited"
   | "native_session_cleanup_quarantined"
   | "native_adopted_runner_authentication_timeout"
   | "runner_remote_provider_artifact_incompatible"
@@ -7810,6 +7834,7 @@ async function executePaperclipNativeSessionWithinScope(
   let turnStartedAtMs: number | null = null;
   let firstAgentEventRecorded = false;
   let providerUsageLimitObserved = false;
+  let providerRateLimitObserved = false;
   let turnCompletedAtMs: number | null = null;
   let runnerSessionStartupScope: NativeRunSpanScope | null = null;
   let agentTurnScope: NativeRunSpanScope | null = null;
@@ -7866,6 +7891,7 @@ async function executePaperclipNativeSessionWithinScope(
         await liveQuestions.observe(event);
         await projectSessionGoalEvent(event);
         providerUsageLimitObserved ||= nativeProviderUsageLimitFromEvent(event);
+        providerRateLimitObserved ||= nativeProviderRateLimitFromEvent(event, input.execution.provider);
         const eventAtMs = Date.parse(event.emittedAt);
         const milestoneAtMs = Number.isFinite(eventAtMs)
           ? eventAtMs
@@ -8069,6 +8095,7 @@ async function executePaperclipNativeSessionWithinScope(
         await liveQuestions.observe(event);
         await projectSessionGoalEvent(event);
         providerUsageLimitObserved ||= nativeProviderUsageLimitFromEvent(event);
+        providerRateLimitObserved ||= nativeProviderRateLimitFromEvent(event, input.execution.provider);
         const questionFallback = await materializeRuntimeQuestionFallback({
           db: input.db,
           binding: input.execution.binding,
@@ -8752,7 +8779,9 @@ async function executePaperclipNativeSessionWithinScope(
           ? classifiedFailureCode
           : providerUsageLimitObserved
             ? "native_provider_usage_limit"
-            : classifiedFailureCode;
+            : providerRateLimitObserved && classifiedFailureCode === "native_provider_terminal_failed"
+              ? "native_provider_rate_limited"
+              : classifiedFailureCode;
       const recoveryEvidence = await nativeProviderRecoveryEvidence({
         db: input.db,
         runId: input.execution.binding.runId,
@@ -8839,7 +8868,9 @@ async function executePaperclipNativeSessionWithinScope(
                   ? "Approval required. Review the operation and update the agent's permission setting before retrying. This runner has no interactive approval handler."
                   : sourceFailureCode === "native_session_cleanup_quarantined"
                   ? NATIVE_CLEANUP_OPERATOR_RECOVERY_MESSAGE
-                  : sourceFailureCode === "native_provider_terminal_failed"
+                  : sourceFailureCode === "native_provider_rate_limited"
+                    ? "The model provider rate limited this run. A delayed continuation starts only if every action the run took can be proven safe."
+                    : sourceFailureCode === "native_provider_terminal_failed"
                     ? "The provider session is permanently unusable. Verify stopped execution, completed actions, and task context before starting a linked continuation."
                     : recoveryEvidence.recoveryMode === "ambiguous_state"
                       ? "Inspect the original provider failure and durable events; state is ambiguous and a replacement provider session is forbidden."
@@ -9014,7 +9045,9 @@ async function executePaperclipNativeSessionWithinScope(
               ? "Approval required. Review the operation and update the agent's permission setting before retrying. This runner has no interactive approval handler."
               : sourceFailureCode === "native_session_cleanup_quarantined"
               ? NATIVE_CLEANUP_OPERATOR_RECOVERY_MESSAGE
-              : sourceFailureCode === "native_provider_terminal_failed"
+              : sourceFailureCode === "native_provider_rate_limited"
+                ? "The model provider rate limited this run. A delayed continuation starts only if every action the run took can be proven safe."
+                : sourceFailureCode === "native_provider_terminal_failed"
                 ? "Verify that the failed provider stopped and reconcile its action outcomes. A linked continuation can proceed only after these checks succeed."
                 : recoveryEvidence.recoveryMode === "ambiguous_state"
                   ? "Inspect the original provider failure and explicitly resolve the ambiguous session state; do not open a replacement provider session."

@@ -26,6 +26,7 @@ SERVER_FILES=(
   services/heartbeat.ts
   services/native-runtime/native-stopped-session-release.ts
   services/native-runtime/native-session-executor.ts
+  services/native-runtime/native-safe-replacement.ts
   services/native-runtime/paperclip-control-plane-port.ts
   services/native-runtime/stored-event-redaction.ts
   services/execution-recovery-resolution.ts

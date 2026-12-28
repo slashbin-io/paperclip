@@ -42,6 +42,10 @@ import {
 } from "../../__tests__/helpers/embedded-postgres.js";
 import { reconcileSafeNativeReplacements } from "./native-safe-replacement.js";
 import { reconcileAbandonedExecutionControl } from "../execution-control-reconciliation.js";
+import {
+  canonicalProviderEventsFromAcpxRuntimeEvent,
+  createAcpxToolEventNormalizer,
+} from "@paperclipai/paperclip-runner";
 const externalDatabaseUrl = process.env.PAPERCLIP_TEST_DATABASE_URL;
 const support = externalDatabaseUrl
   ? { supported: true }
@@ -608,6 +612,83 @@ const support = externalDatabaseUrl
             .where(eq(nativeRunFinalizations.runId, source.runId))
         )[0]?.failureDetail?.successorRunId,
       ).toBe(children[0]!.id);
+    });
+    // Frames in the shape acpx reports a Grok tool call: the announcement carries
+    // the model's function name, the next update carries the resolved target.
+    type GrokCall = { id: string; wire: string; target?: string; result?: boolean; announced?: boolean };
+    function grokEvents(calls: GrokCall[]) {
+      const normalize = createAcpxToolEventNormalizer();
+      return calls.flatMap(({ id, wire, target, result = true, announced = true }) => [
+        ...(announced ? [{ tag: "tool_call", title: wire, status: "pending" }] : []),
+        ...(target ? [{ tag: "tool_call_update", title: target, status: undefined }] : []),
+        ...(result ? [{ tag: "tool_call_update", title: target ?? wire, status: "completed" }] : []),
+      ].flatMap(frame => canonicalProviderEventsFromAcpxRuntimeEvent(normalize({
+        type: "tool_call", toolCallId: id, ...frame,
+        text: frame.status ? `${frame.title} (${frame.status})` : `${frame.title}: {}`,
+      }), id)));
+    }
+    async function seedGrokRateLimit(calls: GrokCall[], attempt = 1, failureCode = "native_provider_rate_limited") {
+      const source = await seed(attempt);
+      await db.update(heartbeatRuns).set({ runnerProfileJson: {
+        recoveryEventInventoryVersion: 1,
+        nativeExecutionInput: { provider: { kind: "acpx", agent: "grok" }, workspace: { cwd: tmpdir() } },
+      } }).where(eq(heartbeatRuns.id, source.runId));
+      await db.update(nativeRunFinalizations).set({ failureCode, failureDetail: { originalFailureCode: "RUNTIME" } })
+        .where(eq(nativeRunFinalizations.runId, source.runId));
+      for (const event of grokEvents(calls)) {
+        await appendHeartbeatRunEvent(db, { companyId: source.companyId, runId: source.runId, agentId: source.agentId,
+          eventType: event.eventType, stream: "system", payload: { prpEvent: { payload: event.payload } },
+        });
+      }
+      return source;
+    }
+    async function recover(source: Awaited<ReturnType<typeof seed>>, now = new Date()) {
+      await db.insert(issueRecoveryActions).values({ companyId: source.companyId, sourceIssueId: source.issueId,
+        kind: "active_run_watchdog", ownerType: "board", returnOwnerAgentId: source.agentId,
+        cause: "native_provider_rate_limited", fingerprint: source.runId, evidence: { runId: source.runId }, nextAction: "Rate limited." });
+      await settleUnrecoverableExecutions(db);
+      await reconcileSafeNativeReplacements(db, now);
+      await settleUnrecoverableExecutions(db);
+      return {
+        successors: await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.retryOfRunId, source.runId)),
+        task: (await db.select().from(issues).where(eq(issues.id, source.issueId)))[0]!,
+        cards: await db.select().from(issueRecoveryActions).where(eq(issueRecoveryActions.sourceIssueId, source.issueId)),
+      };
+    }
+    const reads: GrokCall[] = [
+      { id: "call-read", wire: "read_file" },
+      { id: "call-issue", wire: "use_tool", target: "paperclip__paperclip_get_issue" },
+    ];
+    it.each([[1, 120_000], [2, 600_000]])("continues a rate-limited Grok run of reads on the same task after a delay (attempt %i)", async (attempt, delay) => {
+      const now = new Date();
+      const { successors, task } = await recover(await seedGrokRateLimit(reads, attempt), now);
+      expect(successors).toHaveLength(1);
+      expect(successors[0]).toMatchObject({ status: "scheduled_retry", scheduledRetryAttempt: attempt });
+      expect(successors[0]!.scheduledRetryAt!.getTime()).toBe(now.getTime() + delay);
+      expect(task.status).toBe("in_progress");
+    });
+    it.each<[string, GrokCall, string]>([
+      ["a finished write", { id: "call-x", wire: "use_tool", target: "paperclip__paperclip_add_comment" }, "paperclip__paperclip_add_comment (call-x)"],
+      ["an unfinished write", { id: "call-x", wire: "use_tool", target: "paperclip__paperclip_add_comment", result: false }, "paperclip__paperclip_add_comment (call-x)"],
+      ["another server's tool", { id: "call-x", wire: "use_tool", target: "other__paperclip_get_issue" }, "other__paperclip_get_issue (call-x)"],
+      ["a tool with no named target", { id: "call-x", wire: "use_tool" }, "use_tool (call-x)"],
+      ["a shell command", { id: "call-x", wire: "run_terminal_cmd", result: false }, "run_terminal_cmd (call-x)"],
+      ["a result with no announcement", { id: "call-x", wire: "read_file", announced: false }, "unannounced tool call (call-x)"],
+    ])("stops and names %s after a rate limit", async (_label, call, named) => {
+      const { successors, task, cards } = await recover(await seedGrokRateLimit([...reads, call]));
+      expect(successors).toHaveLength(0);
+      expect(task.status).toBe("blocked");
+      expect(cards.map(card => card.nextAction)).toContainEqual(expect.stringContaining(named));
+    });
+    it("stops repeated rate limits at three attempts and says so", async () => {
+      const { successors, task, cards } = await recover(await seedGrokRateLimit(reads, 3));
+      expect(successors).toHaveLength(0);
+      expect(task.status).toBe("blocked");
+      expect(cards.map(card => card.nextAction)).toContainEqual(expect.stringContaining("three execution attempts have been used"));
+    });
+    it("leaves another Grok provider failure without a successor", async () => {
+      const { successors } = await recover(await seedGrokRateLimit(reads, 1, "native_provider_terminal_failed"));
+      expect(successors).toHaveLength(0);
     });
     it("retries status publication after a crash without dispatching provider work", async () => {
       await deliverExecutionStatuses(db);

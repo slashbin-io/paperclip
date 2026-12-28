@@ -440,7 +440,7 @@ export async function settleUnrecoverableExecutions(
           eq(nativeRunFinalizations.phase, "terminal_failure"),
         ),
         sql`coalesce(${nativeRunFinalizations.failureDetail}->>'successorRunId', '') = ''`,
-        sql`(${heartbeatRuns.runtimeMode} <> 'native' or coalesce(${nativeRunFinalizations.failureCode}, '') <> 'native_provider_terminal_failed'
+        sql`(${heartbeatRuns.runtimeMode} <> 'native' or coalesce(${nativeRunFinalizations.failureCode}, '') not in ('native_provider_terminal_failed', 'native_provider_rate_limited')
         or coalesce(${nativeRunFinalizations.failureDetail}->>'replacementDenied', '') <> '')`,
       ),
     )
@@ -512,7 +512,8 @@ export async function settleUnrecoverableExecutions(
           coordinator?.failureDetail?.successorRunId ||
           (coordinator && coordinator.phase !== "terminal_failure") ||
           (run.runtimeMode === "native" &&
-            coordinator?.failureCode === "native_provider_terminal_failed" &&
+            (coordinator?.failureCode === "native_provider_terminal_failed" ||
+              coordinator?.failureCode === "native_provider_rate_limited") &&
             !coordinator.failureDetail?.replacementDenied)
         )
           return;
@@ -523,8 +524,15 @@ export async function settleUnrecoverableExecutions(
           !["done", "cancelled"].includes(task.status) &&
           (!task.executionRunId || task.executionRunId === run.id) &&
           (!task.checkoutRunId || task.checkoutRunId === run.id);
+        // A rate-limited run that could not continue keeps the reason on the card.
+        const rateLimitStop = coordinator?.failureCode === "native_provider_rate_limited" &&
+          typeof coordinator.failureDetail?.replacementDenied === "string" &&
+          typeof coordinator.failureDetail.nextAction === "string"
+          ? coordinator.failureDetail.nextAction : null;
         const note = current
-          ? hasWorkspaceRestoreFailure(run.resultJson)
+          ? rateLimitStop
+            ? `Automatic recovery stopped. ${rateLimitStop}`
+            : hasWorkspaceRestoreFailure(run.resultJson)
             ? "Workspace repair required. Verify safe staging or repair before continuing. Saved work and approval decisions remain in force."
             : "Automatic recovery stopped. Recorded work is preserved; actions with unverified outcomes will not be repeated."
           : "Recovery closed because the task's owner, execution, or status changed. No work was replayed.";
