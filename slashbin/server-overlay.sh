@@ -26,6 +26,8 @@ SERVER_FILES=(
   services/heartbeat.ts
   services/native-runtime/native-stopped-session-release.ts
   services/native-runtime/native-session-executor.ts
+  services/native-runtime/paperclip-control-plane-port.ts
+  services/native-runtime/stored-event-redaction.ts
   services/execution-recovery-resolution.ts
   services/activity-log.ts
   agent-run-cancellation.ts
@@ -41,6 +43,7 @@ SERVER_FILES=(
 # the runner's TypeScript build in dist/vendor/paperclip-runner and imports that copy, so a
 # patched file replaces it there. The Rust runner is not built here: runner-binary.sh builds it.
 RUNNER_FILES=(
+  control-plane/durable-prp-control-plane.ts
   live/runnerd-codex-transport.ts
   semantic-tools/dispatcher.ts
   semantic-tools/paperclip-dispatcher.ts
@@ -67,7 +70,7 @@ if [ -n "$missing" ]; then
   exit 1
 fi
 runner_missing="$(git -C "$REPO_ROOT" diff --name-only "$base" -- packages/paperclip-runner \
-  | grep -vE '\.test\.ts$|\.d\.ts$|/__tests__/|^packages/paperclip-runner/runner/' | sed 's#^packages/paperclip-runner/src/##' \
+  | grep -vE '\.test\.ts$|\.fixture\.json$|\.d\.ts$|/__tests__/|^packages/paperclip-runner/runner/' | sed 's#^packages/paperclip-runner/src/##' \
   | grep -vxF -f <(printf '%s\n' "${RUNNER_FILES[@]}") || true)"
 if [ -n "$runner_missing" ]; then
   { echo "server-overlay: runner files changed from upstream $base but not in RUNNER_FILES (Rust ships through runner-binary.sh; other non-src changes have no install path):"; echo "$runner_missing"; } >&2

@@ -3647,6 +3647,44 @@ mod tests {
     }
 
     #[test]
+    fn execution_input_digests_match_the_table_shared_with_the_control_plane() {
+        let table: Value = serde_json::from_str(include_str!(
+            "../../../../../src/control-plane/semantic-input-digest.fixture.json"
+        ))
+        .unwrap();
+        let config = config(PathBuf::from("unused"));
+        let cases = table["cases"].as_array().unwrap();
+        assert!(cases.len() > 50);
+        for (index, case) in cases.iter().enumerate() {
+            let name = case["name"].as_str().unwrap();
+            let input = &case["input"];
+            let digest = case["digest"].as_str().unwrap();
+            assert_eq!(semantic_value_digest(input), digest, "{name}");
+            let mut state = DurableState::new(&config);
+            state
+                .enqueue_executor_event(
+                    &config,
+                    format!("shared-digest-{index}"),
+                    "semantic_tool.input".to_owned(),
+                    EventPriority::P0,
+                    json!({"semantic_tool": {"schema": "paperclip.prp.semantic_tool.v1", "schemaVersion": 1, "phase": "input", "operationId": "write_document", "content": {"digest": digest}, "input": input}}),
+                )
+                .unwrap();
+            let sent = &state.outbox[0].envelope;
+            assert_eq!(
+                sent.pointer("/payload/payload/semantic_tool/input"),
+                Some(input),
+                "{name}"
+            );
+            assert_eq!(
+                sent.pointer("/payload/payload/semantic_tool/content/digest"),
+                Some(&json!(digest)),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
     fn semantic_redaction_preserves_benign_token_system_prose() {
         let prose = "Offer a simple token system so guests can exchange items even when their contributions differ in quantity.";
         let game_prose = "Use a balanced token economy. Award one token for each accepted game, with an optional second token for especially large or complex games.";
