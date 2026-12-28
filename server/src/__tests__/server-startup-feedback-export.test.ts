@@ -234,12 +234,17 @@ vi.mock("../app.js", () => ({
 
 vi.mock("../services/native-runtime/native-session-executor.js", () => ({
   verifyStoppedNativeSessionForReplacement: vi.fn(async () => null),
+  verifyStoppedNativeSessionForContinuation: vi.fn(async () => null),
 }));
 
 // This suite verifies server startup scheduling; replacement correctness is
 // exercised by the dedicated DB-backed recovery suites.
 vi.mock("../services/native-runtime/native-safe-replacement.js", () => ({
   reconcileSafeNativeReplacements: vi.fn(async () => ({ scanned: 0, scheduled: 0 })),
+}));
+
+vi.mock("../services/native-runtime/native-stopped-session-release.js", () => ({
+  releaseStoppedNativeSessions: vi.fn(async () => ({ scanned: 0, released: 0, alarmed: 0 })),
 }));
 
 vi.mock("../config.js", () => ({
@@ -416,6 +421,7 @@ vi.mock("../auth/better-auth.js", () => ({
 
 import { startServer } from "../index.ts";
 import { reconcileSafeNativeReplacements } from "../services/native-runtime/native-safe-replacement.js";
+import { releaseStoppedNativeSessions } from "../services/native-runtime/native-stopped-session-release.js";
 import { EXECUTION_RECONCILIATION_INTERVAL_MS } from "../services/execution-control-deadline.js";
 
 describe("startServer feedback export wiring", () => {
@@ -582,6 +588,11 @@ describe("startServer feedback export wiring", () => {
       await startServer();
       await new Promise<void>((resolve) => setImmediate(resolve));
       expect(reconcileSafeNativeReplacements).toHaveBeenCalledExactlyOnceWith(
+        createDbMock.mock.results[0]?.value,
+        expect.any(Date),
+        { verifyStoppedSession: expect.any(Function) },
+      );
+      expect(releaseStoppedNativeSessions).toHaveBeenCalledExactlyOnceWith(
         createDbMock.mock.results[0]?.value,
         expect.any(Date),
         { verifyStoppedSession: expect.any(Function) },
