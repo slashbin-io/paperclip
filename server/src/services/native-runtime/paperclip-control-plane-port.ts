@@ -26,6 +26,7 @@ import {
 import { appendHeartbeatRunEvent } from "../heartbeat-run-events.js";
 import { publishChatPublicationCommitSignal } from "../chat-publication-reconciliation.js";
 import { nativeSha256 } from "./canonical.js";
+import { redactStoredRunnerEvent } from "./stored-event-redaction.js";
 
 export interface PaperclipControlPlaneBinding {
   companyId: string;
@@ -200,7 +201,7 @@ export class PaperclipControlPlanePort implements ControlPlanePort {
       eventType: event.eventType,
       stream: "system",
       level: event.eventType.includes("failed") ? "error" : "info",
-      payload: { prpEvent: event as unknown as Record<string, unknown> },
+      payload: { prpEvent: redactStoredRunnerEvent(event) },
       nativeSource: {
         sourceInstanceId: event.sourceInstanceId,
         sourceEventId: event.sourceEventId,

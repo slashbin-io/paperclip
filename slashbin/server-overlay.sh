@@ -26,6 +26,8 @@ SERVER_FILES=(
   services/heartbeat.ts
   services/native-runtime/native-stopped-session-release.ts
   services/native-runtime/native-session-executor.ts
+  services/native-runtime/paperclip-control-plane-port.ts
+  services/native-runtime/stored-event-redaction.ts
   services/execution-recovery-resolution.ts
   services/activity-log.ts
   agent-run-cancellation.ts
@@ -42,6 +44,7 @@ SERVER_FILES=(
 # patched file replaces it there. The Rust runner binary is not built here and stays as published.
 RUNNER_FILES=(
   live/runnerd-codex-transport.ts
+  native-session-runtime.ts
 )
 
 out="${1:?usage: server-overlay.sh <out-dir>}"

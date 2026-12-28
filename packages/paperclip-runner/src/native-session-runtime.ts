@@ -2567,12 +2567,29 @@ export async function executeNativeSession(
             preparedFinalization.expectedControlEvents[existing.sourceSeq - 1];
           if (
             expected === undefined ||
-            existing.eventType !== expected.eventType ||
-            canonicalJson(existing.payload) !== canonicalJson(expected.payload)
+            existing.eventType !== expected.eventType
           ) {
             throw new Error(
               `native_control_event_replay_conflict:${existing.sourceSeq}`,
             );
+          }
+          if (
+            canonicalJson(existing.payload) !== canonicalJson(expected.payload)
+          ) {
+            // The control plane may store a masked copy of the accepted result,
+            // so different stored bytes are not yet a conflict. It keeps the
+            // hash of the original event: offer the expected payload under the
+            // stored envelope and let that hash decide. It rejects a mismatch.
+            const receipt = await options.controlPlane.appendEvent(
+              { ...existing, payload: expected.payload },
+              { signal },
+            );
+            signal.throwIfAborted();
+            if (receipt.disposition !== "duplicate") {
+              throw new Error(
+                `native_control_event_replay_conflict:${existing.sourceSeq}`,
+              );
+            }
           }
         }
         if (!baselineControlReplayCaptured) {

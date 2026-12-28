@@ -368,6 +368,143 @@ describe("PaperclipControlPlanePort conformance", () => {
     );
   });
 
+  it("masks credentials in stored runner content while authorities keep the original", async () => {
+    const identity = CONTROL_PLANE_CONFORMANCE_OPEN.identity;
+    const issueId = "40000000-0000-4000-8000-000000000043";
+    const runId = "41000000-0000-4000-8000-000000000043";
+    const sessionId = "42000000-0000-4000-8000-000000000043";
+    const runnerInstanceId = "43000000-0000-4000-8000-000000000043";
+    const contractId = "44000000-0000-4000-8000-000000000043";
+    const contractSha = "stored-event-redaction-contract";
+    await db.insert(issues).values({
+      id: issueId, companyId: identity.companyId, title: "Mask stored content", status: "in_progress",
+      assigneeAgentId: identity.agentId, workMode: "standard",
+    });
+    await db.insert(completionContracts).values({
+      id: contractId, companyId: identity.companyId, issueId, revision: 1,
+      schemaVersion: "paperclip.completion-contract.v1", policyVersion: "phase6-v1", risk: "standard",
+      completionAuthority: "server_arbiter", incompleteCriteriaPolicy: "preserve_non_terminal",
+      contractJson: { revision: "phase6-v1", objective: "Mask", criteria: [{ id: "objective", requirement: "Mask" }] },
+      canonicalSha256: contractSha, createdByActorType: "system", createdByActorId: "test",
+    });
+    await db.insert(heartbeatRuns).values({
+      id: runId, companyId: identity.companyId, agentId: identity.agentId, status: "running", runtimeMode: "native",
+      nativeIssueId: issueId, nativeSessionId: sessionId, runnerInstanceId, completionContractId: contractId,
+      completionContractSha256: contractSha, contextSnapshot: { issueId },
+    });
+    const committed: PrpEvent[] = [];
+    const duplicates: PrpEvent[] = [];
+    const port = new PaperclipControlPlanePort(db, {
+      companyId: identity.companyId, issueId, runId, agentId: identity.agentId, sessionId,
+      completionContractId: contractId, completionContractSha256: contractSha,
+      sourceInstanceId: runnerInstanceId, controlPlaneSourceInstanceId: `stored-redaction-control-${runId}`,
+    }, {
+      onCommittedEvent: async (event) => { committed.push(event); },
+      onDuplicateEvent: async (event) => { duplicates.push(event); },
+    });
+    await port.openRun({
+      identity: { ...identity, issueId, runId, sessionId }, backendKind: "mock", sourceInstanceId: runnerInstanceId,
+    });
+
+    const secret = "correcthorsebattery";
+    const text = `password=${secret}`;
+    const digest = `sha256:${"a".repeat(64)}`;
+    const verification = [{ commandOrCheck: `curl -H "Authorization: Bearer ${secret}"`, status: "passed", detail: `token=${secret}` }];
+    const result = {
+      ...CONTROL_PLANE_CONFORMANCE_RESULT,
+      // At the schema's length limit, so a longer marker cannot simply be added.
+      summary: `token=${secret} `.padEnd(12_000, "x"),
+      completionClaim: {
+        ...CONTROL_PLANE_CONFORMANCE_RESULT.completionClaim,
+        contractRevision: "phase6-v1.2.3",
+        remainingWork: [{ description: `rotate ${text}`, blocksCompletion: false }],
+      },
+      verification,
+      evidence: [{ nested: { password: secret, list: [text, { apiKey: secret }] } }],
+    };
+    const semanticTool = {
+      schema: "paperclip.prp.semantic_tool.v1", schemaVersion: 1, phase: "input", operationId: "write_document",
+      callId: "call.one.two", correlation: { runId, normalizedSessionId: sessionId, turnId: "turn-1", itemId: "item-1" },
+      idempotencyKey: null, content: { digest, redactionDisposition: "digest_only", references: [] },
+      input: { body: text },
+    };
+    const cases: Array<{ name: string; eventType: PrpEvent["eventType"]; payload: Record<string, unknown>; keeps: Array<[string[], unknown]> }> = [
+      { name: "tool arguments", eventType: "item.started",
+        payload: { kind: "dynamicToolCall", name: "write_document", args: { title: "Notes", body: text, nested: [{ password: secret }, [text]] } },
+        keeps: [[["kind"], "dynamicToolCall"], [["name"], "write_document"], [["args", "title"], "Notes"]] },
+      { name: "tool results", eventType: "item.completed",
+        payload: { kind: "dynamicToolCall", status: "completed", result: { document: { id: "doc.one.two", body: `# Setup\n${text}\nDone` } } },
+        keeps: [[["status"], "completed"], [["result", "document", "id"], "doc.one.two"]] },
+      { name: "completion proposal", eventType: "run.result.proposed", payload: result,
+        keeps: [[["schema"], "paperclip.run_result.v1"], [["completionClaim", "contractRevision"], "phase6-v1.2.3"],
+          [["verification", "0", "status"], "passed"]] },
+      { name: "verification item", eventType: "item.completed",
+        payload: { kind: "verification", text: `Checked with token=${secret}`, verification },
+        keeps: [[["kind"], "verification"], [["verification", "0", "status"], "passed"]] },
+      { name: "semantic tool input", eventType: "semantic_tool.input", payload: { semantic_tool: semanticTool },
+        keeps: [[["semantic_tool", "callId"], "call.one.two"], [["semantic_tool", "content", "digest"], digest], [["semantic_tool", "correlation", "runId"], runId]] },
+      { name: "semantic tool result", eventType: "semantic_tool.result",
+        payload: { semantic_tool: { ...semanticTool, phase: "result", input: undefined, outcome: "succeeded", code: "ok", retryable: false,
+          authorizationBoundary: "active_task", operationReceiptId: "receipt.one.two", output: { body: text } } },
+        keeps: [[["semantic_tool", "authorizationBoundary"], "active_task"], [["semantic_tool", "operationReceiptId"], "receipt.one.two"]] },
+      { name: "command output", eventType: "tool.execution.completed",
+        payload: { schema: "paperclip.tool.execution.v1", executionId: "exec.one.two", transport: "process", operation: "execute",
+          name: "shell", target: null, namespace: null, readOnly: false, status: "completed", durationMs: 1, exitCode: 0,
+          progress: null, output: text, outputBytes: text.length, outputTruncated: false, outputDigest: digest },
+        keeps: [[["executionId"], "exec.one.two"], [["outputDigest"], digest], [["output"], "***REDACTED***"]] },
+      // The control plane emits this one, so it has its own source and sequence.
+      { name: "accepted result", eventType: "run.result.accepted", payload: { result },
+        keeps: [[["result", "schema"], "paperclip.run_result.v1"], [["result", "reportedWorkDisposition"], result.reportedWorkDisposition],
+          [["result", "verification", "0", "status"], "passed"]] },
+    ];
+    const controlInstanceId = `stored-redaction-control-${runId}`;
+    const events = cases.map(({ eventType, payload }, index) => JSON.parse(JSON.stringify({
+      schema: "paperclip.prp.event.v1", schemaVersion: 1, sourceEventId: `stored-redaction:${index + 1}`,
+      ...(eventType === "run.result.accepted"
+        ? { sourceSeq: 1, sourceInstanceId: controlInstanceId, sourceKind: "control_plane" }
+        : { sourceSeq: index + 1, sourceInstanceId: runnerInstanceId, sourceKind: "runner" }), runId,
+      normalizedSessionId: sessionId, turnId: "turn-1", itemId: "item-1", eventType, priority: 0,
+      emittedAt: "2026-09-08T10:30:00.000Z", payload,
+    })) as PrpEvent);
+    for (const event of events) {
+      await expect(port.appendEvent(event), `${event.eventType} ${event.sourceSeq}`).resolves.toMatchObject({ disposition: "committed" });
+    }
+    expect(committed).toEqual(events);
+
+    const rows = await db.select().from(heartbeatRunEvents)
+      .where(eq(heartbeatRunEvents.runId, runId)).orderBy(asc(heartbeatRunEvents.seq));
+    const at = (value: unknown, path: string[]) => path.reduce<unknown>((node, key) => (node as Record<string, unknown>)?.[key], value);
+    const leaks = cases.filter((_, index) => JSON.stringify(rows[index]).includes(secret)).map(({ name }) => name);
+    expect(leaks).toEqual([]);
+    cases.forEach(({ name, keeps }, index) => {
+      const { payload, ...envelope } = rows[index]!.payload!.prpEvent as Record<string, unknown>;
+      const { payload: _original, ...originalEnvelope } = events[index] as unknown as Record<string, unknown>;
+      expect(envelope, name).toEqual(originalEnvelope);
+      for (const [path, expected] of keeps) expect(at(payload, path), `${name}: ${path.join(".")}`).toEqual(expected);
+    });
+    const replayed = await port.replayEvents({ runId, sourceInstanceId: runnerInstanceId, afterSourceSeq: 0, limit: 100 });
+    const runnerEvents = events.filter((event) => event.sourceKind === "runner");
+    expect(replayed.events.map((event) => event.sourceEventId)).toEqual(runnerEvents.map((event) => event.sourceEventId));
+    expect(replayed.highestContiguousSourceSeq).toBe(runnerEvents.length);
+
+    // Finalization offers the original result under the stored envelope.
+    const [storedAccepted] = (await port.replayEvents({
+      runId, sourceInstanceId: controlInstanceId, afterSourceSeq: 0, limit: 10,
+    })).events as PrpEvent[];
+    await expect(port.appendEvent({ ...storedAccepted!, payload: { result } } as PrpEvent)).resolves.toMatchObject({ disposition: "duplicate" });
+    await expect(port.appendEvent(storedAccepted!)).rejects.toThrow();
+    duplicates.length = 0;
+
+    // Deduplication follows the original bytes, not the masked copy.
+    for (const event of events) {
+      await expect(port.appendEvent(event)).resolves.toMatchObject({ disposition: "duplicate" });
+      const altered = JSON.parse(JSON.stringify(event).replaceAll(secret, "adifferentvalue")) as PrpEvent;
+      await expect(port.appendEvent(altered), event.eventType).rejects.toThrow();
+    }
+    expect(duplicates).toEqual(events);
+    expect(committed).toHaveLength(events.length);
+  });
+
   it("signals committed safe progress after row visibility without forwarding its payload", async () => {
     const identity = CONTROL_PLANE_CONFORMANCE_OPEN.identity;
     const issueId = "40000000-0000-4000-8000-000000000042";
