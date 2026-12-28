@@ -2508,6 +2508,15 @@ export function rebaseRetainedNativeCleanupProviderHome(
   }
 }
 
+/** Every lifecycle the runner can persist (runner-core provider_backend.rs and
+ * acpx_provider_backend.rs, validate()). The label is only the last state the
+ * runner saved; a transport failure saves "closed". It proves nothing about the
+ * processes, so a known label never releases by itself: the checks below do. */
+const STOPPED_PROVIDER_LIFECYCLES = {
+  codex: ["prepared", "session_open", "turn_active", "provider_exited", "reconciliation_required", "closed"],
+  acpx: ["prepared", "session_open", "turn_starting", "turn_active", "suspended", "closed"],
+};
+
 /** Physical cleanup for an explicitly authorized NEW conversation turn. Unlike
  * automatic replacement, this does not certify or replay the interrupted actions.
  * The caller holds the issue/controller/run locks and preserves their history.
@@ -2549,7 +2558,7 @@ export async function verifyStoppedNativeSessionForContinuation(
     if (snapshot.control.schema !== "paperclip.runner.durable.control-plane-state.v1" ||
         snapshot.runner.schema !== RUNNERD_STATE_SCHEMA ||
         snapshot.provider.schema !== (execution.provider.kind === "codex" ? "paperclip.runner.codex-provider-state.v1" : ACPX_PROVIDER_STATE_SCHEMA) ||
-        !["turn_active", "prepared", "suspended"].includes(String(snapshot.provider.lifecycle)) ||
+        !STOPPED_PROVIDER_LIFECYCLES[execution.provider.kind as "codex" | "acpx"].includes(String(snapshot.provider.lifecycle)) ||
         snapshot.provider.startupAttempt != null) return null;
     const pending = JSON.stringify([snapshot.runner.outbox, snapshot.provider.pendingEvents, snapshot.provider.queuedEvents]);
     if (/session\.(started|resumed|reconciled)/.test(pending)) return null;

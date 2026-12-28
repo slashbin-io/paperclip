@@ -4089,10 +4089,21 @@ describe("retained native cleanup activation", () => {
 });
 
 describe("stopped native conversation physical cleanup", () => {
-  it.each(["codex", "acpx"].flatMap(provider => [
+  // Every lifecycle the runner can save. Each one releases only on the same physical proof.
+  const lifecycles: Record<string, string[]> = {
+    codex: ["prepared", "session_open", "turn_active", "provider_exited", "reconciliation_required", "closed"],
+    acpx: ["prepared", "session_open", "turn_starting", "turn_active", "suspended", "closed"],
+  };
+  const byLifecycle = Object.entries(lifecycles).flatMap(([provider, known]) => [
+    ...known.flatMap(lifecycle => ["stopped", "provider_alive", "agent_alive", "worker_alive", "missing_receipt", "foreign_runner", "pending_identity"]
+      .map(mode => ({ provider, mode, lifecycle }))),
+    { provider, mode: "transport_failed", lifecycle: "closed" },
+    { provider, mode: "unknown_lifecycle", lifecycle: "not_a_lifecycle" },
+  ]);
+  it.each([...byLifecycle, ...["codex", "acpx"].flatMap(provider => [
     "stopped", "provider_alive", "worker_alive", "missing_receipt", "wrong_receipt", "new_launch",
     "foreign_run", "foreign_company", "foreign_runner", "remote", "unreleased", "changed_state", "changed_pid", "symlink", "startup_intent", "pending_identity", "wrong_schema", "replacement", "replacement_alive", "agent_alive", "checkpoint_owner_alive", "diagnostic_owner_alive", "normalized_session_receipt",
-  ].map(mode => ({ provider, mode }))))("$provider $mode", async ({ provider, mode }) => {
+  ].map(mode => ({ provider, mode, lifecycle: "turn_active" })))])("$provider $lifecycle $mode", async ({ provider, mode, lifecycle }) => {
     const base = await mkdtemp(join(tmpdir(), "native-conversation-cleanup-"));
     const previous = process.env.PAPERCLIP_RUNNER_STATE_DIR;
     process.env.PAPERCLIP_RUNNER_STATE_DIR = base;
@@ -4123,7 +4134,9 @@ describe("stopped native conversation physical cleanup", () => {
     const providerEvents = mode.startsWith("replacement") ? [event, replacement] : [event];
     if (mode === "diagnostic_owner_alive") providerEvents.push({ ...event, eventType: "harness.diagnostic",
       payload: { providerMethod: "acpx/process", role: "acp_agent", pid: process.pid } } as unknown as typeof event);
-    const providerState = { schema: mode === "wrong_schema" ? "unknown" : `paperclip.runner.${provider}-provider-state.${provider === "codex" ? "v1" : "v3"}`, lifecycle: "turn_active",
+    const providerState = { schema: mode === "wrong_schema" ? "unknown" : `paperclip.runner.${provider}-provider-state.${provider === "codex" ? "v1" : "v3"}`, lifecycle,
+      // What a dead transport leaves behind: a closed provider whose exit the runner never confirmed.
+      ...(mode === "transport_failed" ? { providerExitUnconfirmed: true, pendingEvents: [{ eventType: "turn.failed" }, { eventType: "run.terminal" }] } : {}),
       ...(mode === "startup_intent" ? { startupAttempt: { phase: "intent" } } : {}),
       ...(mode === "pending_identity" ? { pendingEvents: [{ eventType: "session.started" }] } : {}),
     };
@@ -4153,11 +4166,11 @@ describe("stopped native conversation physical cleanup", () => {
       await writeFile(join(root, `runner/${provider}-provider-state.json`), JSON.stringify(providerState));
       if (mode === "symlink") { await rename(runnerPath, join(base, "external")); await symlink(join(base, "external"), runnerPath); }
       const proof = await verifyStoppedNativeSessionForContinuation(db, run);
-      if (["stopped", "changed_state", "changed_pid", "replacement", "normalized_session_receipt"].includes(mode)) {
+      if (["stopped", "transport_failed", "changed_state", "changed_pid", "replacement", "normalized_session_receipt"].includes(mode)) {
         expect(proof).not.toBeNull();
         if (mode === "changed_state") await writeFile(runnerPath, "{}");
         const kill = mode === "changed_pid" ? vi.spyOn(process, "kill").mockReturnValue(true) : null;
-        try { expect(proof!.retire()).toBe(["stopped", "replacement", "normalized_session_receipt"].includes(mode)); } finally { kill?.mockRestore(); }
+        try { expect(proof!.retire()).toBe(["stopped", "transport_failed", "replacement", "normalized_session_receipt"].includes(mode)); } finally { kill?.mockRestore(); }
         expect(await readFile(join(root, `runner/${provider}-provider-state.json`), "utf8")).toBe(JSON.stringify(providerState));
       } else expect(proof).toBeNull();
     } finally {
