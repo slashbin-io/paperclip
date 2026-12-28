@@ -12,11 +12,14 @@ import {
   issues,
   nativeRunFinalizations,
 } from "@paperclipai/db";
-import type {
-  ControlPlanePort,
+import {
+  canonicalProviderEventsFromAcpxRuntimeEvent,
+  createAcpxToolEventNormalizer,
+  type ControlPlanePort,
   NativeExecutionInputV1,
   PrpEvent,
 } from "@paperclipai/paperclip-runner";
+import { renderPaperclipWakePrompt } from "@paperclipai/adapter-utils/server-utils";
 import { startEmbeddedPostgresTestDatabase } from "../../__tests__/helpers/embedded-postgres.js";
 
 const provider = vi.hoisted(() => ({ execute: vi.fn() }));
@@ -27,10 +30,14 @@ vi.mock("../../vendor/paperclip-runner/index.js", async (importOriginal) => ({
   executeNativeSession: provider.execute,
 }));
 
+import { NativeProviderTerminalFailure } from "../../vendor/paperclip-runner/index.js";
 import { executePaperclipNativeSession } from "./native-session-executor.js";
 import { buildNativeCompletionContract } from "./completion-contracts.js";
 import { PaperclipControlPlanePort } from "./paperclip-control-plane-port.js";
 import { prepareNativeHeartbeatRun } from "./prepare-native-run.js";
+import { PaperclipRunnerToolAuthority } from "./paperclip-runner-tool-authority.js";
+import { reconcileSafeNativeReplacements } from "./native-safe-replacement.js";
+import { buildExecutionContinuation } from "../execution-continuation.js";
 
 describe("native provider capacity failure persistence", () => {
   let temporary: Awaited<ReturnType<typeof startEmbeddedPostgresTestDatabase>>;
@@ -298,4 +305,126 @@ describe("native provider capacity failure persistence", () => {
       ).toHaveLength(1);
     },
   );
+
+  it("continues a rate-limited Grok turn that commented and wrote a document, and tells the successor", async () => {
+    const issueId = randomUUID();
+    const runId = randomUUID();
+    const [issue] = await db.insert(issues).values({
+      id: issueId, companyId, title: "Write a plan", status: "in_progress", workMode: "standard",
+      assigneeAgentId: agentId,
+    }).returning();
+    const [run] = await db.insert(heartbeatRuns).values({
+      id: runId, companyId, agentId, status: "running", runtimeMode: "native", nativeIssueId: issueId,
+      invocationSource: "assignment", triggerDetail: "system", contextSnapshot: { issueId },
+    }).returning();
+    await db.update(issues).set({ executionRunId: runId }).where(eq(issues.id, issueId));
+    const native = await prepareNativeHeartbeatRun({ db, run, issue, environmentLeaseId: randomUUID() });
+    const [contract] = await db.select().from(completionContracts).where(eq(completionContracts.issueId, issueId));
+    await db.insert(nativeRunFinalizations).values({ runId, companyId, issueId, phase: "observed" });
+    const execution: NativeExecutionInputV1 = {
+      schema: "paperclip.native-execution-input.v1",
+      binding: { companyId, runId, issueId, agentId, executionWorkspaceId: runId },
+      // No provider process starts here, so the runner profile is left out.
+      provider: { kind: "acpx", agent: "grok", model: "grok-test" } as NativeExecutionInputV1["provider"],
+      task: { identifier: issueId, title: issue.title, description: null, prompt: "Write the plan.", workMode: "standard" },
+      workspace: { cwd: "/tmp", repoUrl: null, repoRef: null, branchName: null },
+      session: {
+        normalizedSessionId: native.normalizedSessionId, driverKind: "acpx_runtime", protocolVersion: 1,
+        lifecyclePolicy: { mode: "per_turn", idleTimeoutMs: null },
+      },
+      completionContract: {
+        id: contract.id, sha256: contract.canonicalSha256, schemaVersion: "paperclip.completion-contract.v1",
+        contract: buildNativeCompletionContract(issue, { revision: contract.revision }),
+      },
+      interactionResponses: [],
+      credentialBindings: [],
+    };
+    await db.update(heartbeatRuns).set({ runnerProfileJson: {
+      recoveryEventInventoryVersion: 1,
+      nativeExecutionInput: execution,
+      sessionCheckpoint: { providerSessionId: "grok-session", providerIdentity: { threadId: "grok-thread" } },
+    } }).where(eq(heartbeatRuns.id, runId));
+    const authority = new PaperclipRunnerToolAuthority(db, {
+      companyId, issueId, runId, agentId, normalizedSessionId: native.normalizedSessionId,
+      workMode: "standard", workspaceRoot: "/tmp", executionTargetKind: "local",
+    });
+    let sourceSeq = 0;
+    const prp = (eventType: string, payload: Record<string, unknown>) => ({
+      schema: "paperclip.prp.event.v1", runId, normalizedSessionId: native.normalizedSessionId,
+      turnId: native.turnId, sourceInstanceId: native.runnerInstanceId, sourceEventId: `grok-${++sourceSeq}`,
+      sourceSeq, sourceKind: "runner", eventType, schemaVersion: 1, priority: 0,
+      emittedAt: new Date().toISOString(), payload,
+    }) as PrpEvent;
+    const writes = [
+      { id: "call-comment", tool: "report_progress",
+        arguments: { body: "Plan started.", idempotencyKey: "comment-1" } },
+      { id: "call-write", tool: "write_document",
+        arguments: { key: "plan", title: "Plan", body: "Full plan body.", baseRevisionId: null, idempotencyKey: "doc-1" } },
+    ];
+    provider.execute.mockReset().mockImplementation(async (options: { controlPlane: ControlPlanePort }) => {
+      await options.controlPlane.openRun({
+        identity: { companyId, issueId, runId, agentId, sessionId: native.normalizedSessionId },
+        backendKind: "mock", sourceInstanceId: native.runnerInstanceId,
+      });
+      const normalize = createAcpxToolEventNormalizer();
+      for (const write of writes) {
+        const target = `paperclip__${write.tool}`;
+        for (const frame of [
+          { tag: "tool_call", title: "use_tool", status: "pending" },
+          { tag: "tool_call_update", title: target, status: undefined },
+          { tag: "tool_call_update", title: target, status: "completed" },
+        ]) {
+          for (const event of canonicalProviderEventsFromAcpxRuntimeEvent(normalize({
+            type: "tool_call", toolCallId: write.id, ...frame,
+            text: frame.status ? `${frame.title} (${frame.status})` : `${frame.title}: {}`,
+          }), write.id)) await options.controlPlane.appendEvent(prp(event.eventType, event.payload));
+        }
+        await authority.execute({ tool: write.tool, callId: `server-${write.id}`, arguments: write.arguments });
+      }
+      await options.controlPlane.appendEvent(prp("turn.failed", {
+        provider: "acpx", status: "failed", error: { message: "Rate limited" },
+      }));
+      // The runtime raises this for a turn the provider reported as failed.
+      throw new NativeProviderTerminalFailure("RUNTIME", false, "provider turn stopped");
+    });
+
+    await expect(executePaperclipNativeSession({
+      db, execution, runnerInstanceId: native.runnerInstanceId,
+      backend: {
+        descriptor: async () => { throw new Error("unexpected descriptor call"); },
+        openSession: async () => { throw new Error("unexpected session call"); },
+      },
+    })).rejects.toThrow("provider turn stopped");
+
+    const [blocked] = await db.select().from(issues).where(eq(issues.id, issueId));
+    expect(blocked.status).toBe("blocked");
+    const now = new Date();
+    await reconcileSafeNativeReplacements(db, now);
+
+    const successors = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.retryOfRunId, runId));
+    expect(successors).toHaveLength(1);
+    expect(successors[0]).toMatchObject({ status: "scheduled_retry" });
+    expect(successors[0].scheduledRetryAt!.getTime()).toBe(now.getTime() + 120_000);
+    const [resumed] = await db.select().from(issues).where(eq(issues.id, issueId));
+    expect(resumed.status).toBe("in_progress");
+
+    const continuation = await buildExecutionContinuation({
+      db, companyId, issueId, agentId, runId: successors[0].id,
+      context: successors[0].contextSnapshot as Record<string, unknown>, summary: null, exposeLowTrustRaw: false,
+    });
+    // Receipts are a jsonb object, so their order carries no meaning.
+    expect(continuation.completedActions).toHaveLength(2);
+    expect(continuation.completedActions).toEqual(expect.arrayContaining([
+      { runId, receiptId: "comment-1", operationId: "report_progress",
+        result: expect.objectContaining({ commentId: expect.any(String), issueId }) },
+      { runId, receiptId: "doc-1", operationId: "write_document",
+        result: expect.objectContaining({ key: "plan", latestRevisionNumber: 1, latestRevisionId: expect.any(String) }) },
+    ]));
+    expect(JSON.stringify(continuation.completedActions)).not.toContain("Full plan body.");
+    const prompt = renderPaperclipWakePrompt({
+      reason: "native_safe_replacement", issue: { id: issueId, title: issue.title }, executionContinuation: continuation,
+    });
+    expect(prompt).toContain("Do not repeat completed actions");
+    expect(prompt).toContain("write_document");
+  });
 });

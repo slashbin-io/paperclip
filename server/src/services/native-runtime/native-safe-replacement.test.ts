@@ -40,7 +40,7 @@ import {
   getEmbeddedPostgresTestSupport,
   startEmbeddedPostgresTestDatabase,
 } from "../../__tests__/helpers/embedded-postgres.js";
-import { reconcileSafeNativeReplacements } from "./native-safe-replacement.js";
+import { reconcileSafeNativeReplacements, uncertainGrokActions } from "./native-safe-replacement.js";
 import { reconcileAbandonedExecutionControl } from "../execution-control-reconciliation.js";
 import {
   canonicalProviderEventsFromAcpxRuntimeEvent,
@@ -627,9 +627,12 @@ const support = externalDatabaseUrl
         text: frame.status ? `${frame.title} (${frame.status})` : `${frame.title}: {}`,
       }), id)));
     }
-    async function seedGrokRateLimit(calls: GrokCall[], attempt = 1, failureCode = "native_provider_rate_limited") {
+    async function seedGrokRateLimit(calls: GrokCall[], attempt = 1, failureCode = "native_provider_rate_limited",
+      records: string[] = []) {
       const source = await seed(attempt);
-      await db.update(heartbeatRuns).set({ runnerProfileJson: {
+      await db.update(heartbeatRuns).set({ resultJson: { semanticToolReceipts: Object.fromEntries(records.map(
+        (operationId, index) => [`key-${index}`, { operationId, input: {}, result: { disposition: "applied" } }],
+      )) }, runnerProfileJson: {
         recoveryEventInventoryVersion: 1,
         nativeExecutionInput: { provider: { kind: "acpx", agent: "grok" }, workspace: { cwd: tmpdir() } },
       } }).where(eq(heartbeatRuns.id, source.runId));
@@ -657,7 +660,8 @@ const support = externalDatabaseUrl
     }
     const reads: GrokCall[] = [
       { id: "call-read", wire: "read_file" },
-      { id: "call-issue", wire: "use_tool", target: "paperclip__paperclip_get_issue" },
+      { id: "call-issue", wire: "use_tool", target: "paperclip__get_task_context" },
+      { id: "call-doc", wire: "use_tool", target: "paperclip__read_document" },
     ];
     it.each([[1, 120_000], [2, 600_000]])("continues a rate-limited Grok run of reads on the same task after a delay (attempt %i)", async (attempt, delay) => {
       const now = new Date();
@@ -668,14 +672,41 @@ const support = externalDatabaseUrl
       expect(task.status).toBe("in_progress");
     });
     it.each<[string, GrokCall, string]>([
-      ["a finished write", { id: "call-x", wire: "use_tool", target: "paperclip__paperclip_add_comment" }, "paperclip__paperclip_add_comment (call-x)"],
-      ["an unfinished write", { id: "call-x", wire: "use_tool", target: "paperclip__paperclip_add_comment", result: false }, "paperclip__paperclip_add_comment (call-x)"],
+      ["a write without a settling rule", { id: "call-x", wire: "use_tool", target: "paperclip__create_task" }, "paperclip__create_task (call-x)"],
+      ["a write with no server record", { id: "call-x", wire: "use_tool", target: "paperclip__report_progress" },
+        "paperclip__report_progress (call-x; calls: 1, server records: 0)"],
+      ["an unfinished write", { id: "call-x", wire: "use_tool", target: "paperclip__write_document", result: false },
+        "paperclip__write_document (call-x; calls: 1, server records: 0)"],
       ["another server's tool", { id: "call-x", wire: "use_tool", target: "other__paperclip_get_issue" }, "other__paperclip_get_issue (call-x)"],
       ["a tool with no named target", { id: "call-x", wire: "use_tool" }, "use_tool (call-x)"],
       ["a shell command", { id: "call-x", wire: "run_terminal_cmd", result: false }, "run_terminal_cmd (call-x)"],
       ["a result with no announcement", { id: "call-x", wire: "read_file", announced: false }, "unannounced tool call (call-x)"],
     ])("stops and names %s after a rate limit", async (_label, call, named) => {
       const { successors, task, cards } = await recover(await seedGrokRateLimit([...reads, call]));
+      expect(successors).toHaveLength(0);
+      expect(task.status).toBe("blocked");
+      expect(cards.map(card => card.nextAction)).toContainEqual(expect.stringContaining(named));
+    });
+    const comment: GrokCall = { id: "call-comment", wire: "use_tool", target: "paperclip__report_progress" };
+    const document: GrokCall = { id: "call-write", wire: "use_tool", target: "paperclip__write_document" };
+    it("continues a rate-limited Grok run whose comment and document writes all have server records", async () => {
+      const { successors, task } = await recover(await seedGrokRateLimit([...reads, comment, document], 1,
+        "native_provider_rate_limited", ["report_progress", "write_document"]));
+      expect(successors).toHaveLength(1);
+      expect(task.status).toBe("in_progress");
+    });
+    it.each<[string, GrokCall[], string[], string]>([
+      ["one of two comments has no record", [comment, { ...comment, id: "call-again" }], ["report_progress"],
+        "paperclip__report_progress (call-comment, call-again; calls: 2, server records: 1)"],
+      ["a record belongs to another operation", [comment], ["write_document"],
+        "paperclip__report_progress (call-comment; calls: 1, server records: 0)"],
+      ["a record has no announced call", [comment], ["report_progress", "write_document"],
+        "paperclip__write_document (no announced call; calls: 0, server records: 1)"],
+      ["a second record exists for one call", [comment], ["report_progress", "report_progress"],
+        "paperclip__report_progress (call-comment; calls: 1, server records: 2)"],
+    ])("holds a rate-limited Grok run when %s", async (_label, calls, records, named) => {
+      const { successors, task, cards } = await recover(await seedGrokRateLimit([...reads, ...calls], 1,
+        "native_provider_rate_limited", records));
       expect(successors).toHaveLength(0);
       expect(task.status).toBe("blocked");
       expect(cards.map(card => card.nextAction)).toContainEqual(expect.stringContaining(named));
@@ -1291,3 +1322,42 @@ const support = externalDatabaseUrl
     });
   },
 );
+
+describe("uncertainGrokActions", () => {
+  const history = (count: number, operation: string) => Array.from({ length: count }, (_, i) => [
+    { eventType: "tool.execution.started", payload: { executionId: `call-${i}`, name: "use_tool" } },
+    { eventType: "tool.execution.progressed", payload: { executionId: `call-${i}`, progress: `paperclip__${operation}` } },
+    { eventType: "tool.execution.completed", payload: { executionId: `call-${i}` } },
+  ]).flat();
+  const receipts = (count: number) => Object.fromEntries(
+    Array.from({ length: count }, (_, i) => [`receipt-${i}`, { operationId: "report_progress" }]));
+
+  // Counts array elements visited instead of timing, so a slow machine cannot fail it.
+  function elementsVisited(work: () => void) {
+    const original = Array.prototype[Symbol.iterator];
+    let visited = 0;
+    Array.prototype[Symbol.iterator] = function (this: unknown[]) {
+      visited += this.length;
+      return original.call(this);
+    } as typeof original;
+    try { work(); } finally { Array.prototype[Symbol.iterator] = original; }
+    return visited;
+  }
+
+  it.each(["read_document", "report_progress"])("groups a history of repeated %s calls in linear time", (operation) => {
+    const visits = [64, 128, 256, 512].map((count) => {
+      const events = history(count, operation);
+      const recorded = operation === "report_progress" ? receipts(count) : {};
+      let uncertain: string[] = ["not run"];
+      const visited = elementsVisited(() => { uncertain = uncertainGrokActions(events, recorded); });
+      expect(uncertain).toEqual([]);
+      return visited / count;
+    });
+    expect(Math.max(...visits)).toBeLessThanOrEqual(visits[0]! * 1.1);
+  });
+
+  it("still holds a long history with one write that has no server record", () => {
+    expect(uncertainGrokActions(history(512, "report_progress"), receipts(511)))
+      .toEqual([expect.stringContaining("calls: 512, server records: 511")]);
+  });
+});

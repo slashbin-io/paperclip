@@ -16,7 +16,7 @@ import {
 import { decideNativeReplacement } from "./native-replacement-evidence.js";
 import { issueService } from "../issues.js";
 import { issueRecoveryActionService } from "../issue-recovery-actions.js";
-import { buildExecutionContinuation } from "../execution-continuation.js";
+import { buildExecutionContinuation, RECEIPTED_WRITE_OPERATIONS } from "../execution-continuation.js";
 import { appendHeartbeatRunEvent } from "../heartbeat-run-events.js";
 
 export const NATIVE_SAFE_REPLACEMENT_REASON = "native_safe_replacement";
@@ -30,16 +30,28 @@ const PROVIDER_TERMINAL_FAILURES = new Set(["native_provider_terminal_failed", "
 const RATE_LIMIT_DELAYS_MS = [2 * 60_000, 10 * 60_000];
 /** Grok tools that change nothing outside the discarded provider session. */
 const GROK_SAFE_TOOLS = new Set(["read_file", "list_dir", "grep", "search_tool", "todo_write"]);
+/** Paperclip tools a Grok run reaches as `paperclip__<operationId>` that change nothing. */
+const GROK_PAPERCLIP_READS = new Set([
+  "connections_search", "connection_request", "search_api", "read_agent_instructions", "get_agent_instruction_history",
+  "get_task_context", "get_task_history", "search_tasks", "list_project_repositories", "list_projects",
+  "list_documents", "read_document", "list_document_revisions", "list_agents", "get_agent",
+  "list_approvals", "get_approval", "get_approval_context",
+  "read_current_wake_comments", "list_chat_attachments", "read_chat_attachment",
+]);
 const GROK_TOOL_EVENTS = ["tool.execution.started", "tool.execution.progressed", "tool.execution.completed"];
 
 /**
  * Grok announces every model tool call under its wire name before running it.
  * Later frames keep that name, so the MCP target of `use_tool` survives only as
  * the leading title of the first progress frame. Anything not proven is reported.
+ *
+ * Grok's call ID never reaches the server's receipt, so receipted writes are
+ * settled per operation: the announced calls and the run's receipts must be
+ * equal in number. The terminal run can no longer commit another receipt.
  */
-function uncertainGrokActions(
+export function uncertainGrokActions(
   events: Array<{ eventType: string; payload: Record<string, unknown> }>,
-  safeControlReads: Set<string>,
+  semanticReceipts: Record<string, unknown>,
 ): string[] {
   const calls = new Map<string, { wireName?: string; progress?: string }>();
   const uncertain: string[] = [];
@@ -54,13 +66,31 @@ function uncertainGrokActions(
     if (eventType === "tool.execution.progressed" && typeof payload.progress === "string")
       call.progress ??= payload.progress;
   }
+  const announced = new Map<string, string[]>();
   for (const [id, { wireName, progress }] of calls) {
     if (wireName && GROK_SAFE_TOOLS.has(wireName)) continue;
     const target = wireName === "use_tool"
       ? /^([\w.-]+__[\w.-]+)(?=$|: | \()/.exec(progress ?? "")?.[1]
       : undefined;
-    if (target?.startsWith("paperclip__") && safeControlReads.has(target.slice("paperclip__".length))) continue;
+    const operation = target?.startsWith("paperclip__") ? target.slice("paperclip__".length) : undefined;
+    if (operation) {
+      const ids = announced.get(operation);
+      if (ids) ids.push(id);
+      else announced.set(operation, [id]);
+    }
+    if (operation && (GROK_PAPERCLIP_READS.has(operation) || RECEIPTED_WRITE_OPERATIONS.has(operation))) continue;
     uncertain.push(`${target ?? wireName ?? "unannounced tool call"} (${id})`);
+  }
+  const recorded = new Map<string, number>();
+  for (const receipt of Object.values(semanticReceipts)) {
+    const operation = String(record(receipt).operationId ?? "unknown");
+    recorded.set(operation, (recorded.get(operation) ?? 0) + 1);
+  }
+  for (const operation of new Set([...announced.keys(), ...recorded.keys()])) {
+    const ids = announced.get(operation) ?? [];
+    const count = recorded.get(operation) ?? 0;
+    if (count > ids.length || (RECEIPTED_WRITE_OPERATIONS.has(operation) && count < ids.length))
+      uncertain.push(`paperclip__${operation} (${ids.join(", ") || "no announced call"}; calls: ${ids.length}, server records: ${count})`);
   }
   return uncertain;
 }
@@ -239,7 +269,7 @@ export async function reconcileSafeNativeReplacements(
       if (grokRateLimit)
         uncertainProviderActions.push(...uncertainGrokActions(
           events.map((event) => ({ eventType: event.eventType, payload: prpPayload(event.payload) })),
-          safeControlReads,
+          record(record(run.resultJson).semanticToolReceipts),
         ));
       let historyComplete = false;
       try {
