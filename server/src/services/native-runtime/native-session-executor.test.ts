@@ -293,6 +293,7 @@ import {
   nativePreProviderRetryAfterCleanupStateIsSafe,
   reconcileRetainedNativeSessionCleanup,
   retainedNativeCleanupJournalMatches,
+  nativeProviderRateLimitFromEvent,
   nativeProviderUsageLimitFromEvent,
   nativeSessionFailureSourceCode,
   nativeSessionRecoveryProjection,
@@ -7926,6 +7927,26 @@ describe("native session bounded recovery", () => {
     ).toEqual({
       phase: "terminal_failure",
       failureCode: "native_current_wake_comments_changed_after_read",
+      nextAttemptAt: null,
+    });
+  });
+
+  it("keeps a Grok provider rate limit as its own permanent session failure", () => {
+    const event = {
+      sourceKind: "runner" as const,
+      eventType: "turn.failed" as const,
+      payload: { provider: "acpx", status: "failed", error: { message: "Rate limited", code: "RUNTIME" } },
+    };
+    const grok = { kind: "acpx", agent: "grok" };
+    expect(nativeProviderRateLimitFromEvent(event, grok)).toBe(true);
+    expect(nativeProviderRateLimitFromEvent(event, { kind: "acpx", agent: "claude" })).toBe(false);
+    expect(nativeProviderRateLimitFromEvent({ ...event, sourceKind: "control_plane" }, grok)).toBe(false);
+    expect(nativeProviderRateLimitFromEvent({
+      ...event, payload: { ...event.payload, error: { message: "Internal error" } },
+    }, grok)).toBe(false);
+    expect(nativeSessionFailureDisposition(1, new Date(), "native_provider_rate_limited")).toEqual({
+      phase: "terminal_failure",
+      failureCode: "native_provider_rate_limited",
       nextAttemptAt: null,
     });
   });

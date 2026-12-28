@@ -24,6 +24,47 @@ const record = (v: unknown): Record<string, unknown> =>
   v && typeof v === "object" && !Array.isArray(v)
     ? (v as Record<string, unknown>)
     : {};
+/** Failures the provider reported itself by ending the turn; no stopped-session proof applies. */
+const PROVIDER_TERMINAL_FAILURES = new Set(["native_provider_terminal_failed", "native_provider_rate_limited"]);
+/** Grok sends no retry time, so wait longer before each successor. */
+const RATE_LIMIT_DELAYS_MS = [2 * 60_000, 10 * 60_000];
+/** Grok tools that change nothing outside the discarded provider session. */
+const GROK_SAFE_TOOLS = new Set(["read_file", "list_dir", "grep", "search_tool", "todo_write"]);
+const GROK_TOOL_EVENTS = ["tool.execution.started", "tool.execution.progressed", "tool.execution.completed"];
+
+/**
+ * Grok announces every model tool call under its wire name before running it.
+ * Later frames keep that name, so the MCP target of `use_tool` survives only as
+ * the leading title of the first progress frame. Anything not proven is reported.
+ */
+function uncertainGrokActions(
+  events: Array<{ eventType: string; payload: Record<string, unknown> }>,
+  safeControlReads: Set<string>,
+): string[] {
+  const calls = new Map<string, { wireName?: string; progress?: string }>();
+  const uncertain: string[] = [];
+  for (const { eventType, payload } of events) {
+    if (eventType === "provider.notice.recorded" && payload.category === "acpx_tool_identity_missing")
+      uncertain.push("a tool call without an identity");
+    if (!GROK_TOOL_EVENTS.includes(eventType)) continue;
+    const id = String(payload.executionId ?? "unknown");
+    const call = calls.get(id) ?? {};
+    calls.set(id, call);
+    if (eventType === "tool.execution.started" && typeof payload.name === "string") call.wireName = payload.name;
+    if (eventType === "tool.execution.progressed" && typeof payload.progress === "string")
+      call.progress ??= payload.progress;
+  }
+  for (const [id, { wireName, progress }] of calls) {
+    if (wireName && GROK_SAFE_TOOLS.has(wireName)) continue;
+    const target = wireName === "use_tool"
+      ? /^([\w.-]+__[\w.-]+)(?=$|: | \()/.exec(progress ?? "")?.[1]
+      : undefined;
+    if (target?.startsWith("paperclip__") && safeControlReads.has(target.slice("paperclip__".length))) continue;
+    uncertain.push(`${target ?? wireName ?? "unannounced tool call"} (${id})`);
+  }
+  return uncertain;
+}
+
 const processAlive = (pid: number | null) => {
   if (pid === null) return false;
   try {
@@ -60,7 +101,7 @@ export async function reconcileSafeNativeReplacements(
         eq(nativeRunFinalizations.phase, "terminal_failure"),
         inArray(
           nativeRunFinalizations.failureCode,
-          ["native_provider_terminal_failed", "native_session_cleanup_quarantined", "provider_transport_failed"],
+          [...PROVIDER_TERMINAL_FAILURES, "native_session_cleanup_quarantined", "provider_transport_failed"],
         ),
         isNull(nativeRunFinalizations.resultId),
         sql`coalesce(${nativeRunFinalizations.failureDetail}->>'successorRunId', '') = ''`,
@@ -91,11 +132,15 @@ export async function reconcileSafeNativeReplacements(
         );
       // Teardown is still in progress. The next sweep rechecks its durable outcome.
       if (leases.some((lease) => lease.releasedAt === null)) continue;
-      const stoppedSession = coordinator.failureCode !== "native_provider_terminal_failed"
-        ? await options.verifyStoppedSession?.(run) ?? null : null;
+      const providerTerminal = PROVIDER_TERMINAL_FAILURES.has(coordinator.failureCode!);
+      const rateLimited = coordinator.failureCode === "native_provider_rate_limited";
+      const provider = record(execution.provider);
+      const grokRateLimit = rateLimited && provider.kind === "acpx" && provider.agent === "grok";
+      const stoppedSession = providerTerminal
+        ? null : await options.verifyStoppedSession?.(run) ?? null;
       // A transport label alone is not evidence. Keep inspecting these candidates
       // as process cleanup and the final transcript become durable.
-      if (coordinator.failureCode !== "native_provider_terminal_failed" && !stoppedSession) continue;
+      if (!providerTerminal && !stoppedSession) continue;
       const invocations = await db
         .select()
         .from(toolInvocations)
@@ -124,9 +169,13 @@ export async function reconcileSafeNativeReplacements(
               "terminal.input.sent",
               "artifact.generated",
               "item.started",
+              ...(grokRateLimit
+                ? ["tool.execution.progressed", "tool.execution.completed", "provider.notice.recorded"]
+                : []),
             ]),
           ),
-        );
+        )
+        .orderBy(heartbeatRunEvents.seq);
       const safeControlReads = new Set([
         "connections_search",
         "connection_request",
@@ -135,11 +184,14 @@ export async function reconcileSafeNativeReplacements(
         "paperclip_list_issues",
         "paperclip_read_document",
       ]);
+      const prpPayload = (value: unknown) => {
+        const envelope = record(value);
+        return envelope.prpEvent ? record(record(envelope.prpEvent).payload) : envelope;
+      };
       const uncertainProviderActions = events.flatMap((event) => {
-        const envelope = record(event.payload);
-        const p = envelope.prpEvent
-          ? record(record(envelope.prpEvent).payload)
-          : envelope;
+        const p = prpPayload(event.payload);
+        // Grok calls are judged per call, across all of their frames.
+        if (grokRateLimit && GROK_TOOL_EVENTS.includes(event.eventType)) return [];
         if (event.eventType === "harness.diagnostic")
           return p.classification === "descendant"
             ? [`descendant ${String(p.receivedThreadId ?? "unknown")}`]
@@ -184,6 +236,11 @@ export async function reconcileSafeNativeReplacements(
           ? [String(p.kind ?? p.type)]
           : [];
       });
+      if (grokRateLimit)
+        uncertainProviderActions.push(...uncertainGrokActions(
+          events.map((event) => ({ eventType: event.eventType, payload: prpPayload(event.payload) })),
+          safeControlReads,
+        ));
       let historyComplete = false;
       try {
         const continuation = await buildExecutionContinuation({
@@ -205,7 +262,7 @@ export async function reconcileSafeNativeReplacements(
         // A facade transport failure can conceal an authoritative protocol
         // rejection. A stopped process and read receipts do not resolve that.
         failureMeaningKnown:
-          Boolean(stoppedSession) || (typeof coordinator.failureDetail?.originalFailureCode === "string" &&
+          Boolean(stoppedSession) || rateLimited || (typeof coordinator.failureDetail?.originalFailureCode === "string" &&
           ![
             "notification_transport_failed",
             "provider_turn_failed",
@@ -225,7 +282,7 @@ export async function reconcileSafeNativeReplacements(
         historyComplete,
         effectInventoryComplete:
           Boolean(stoppedSession) || (record(run.runnerProfileJson).recoveryEventInventoryVersion === 1 &&
-          record(execution.provider).kind === "codex"),
+          (provider.kind === "codex" || grokRateLimit)),
         attempts: coordinator.attempt,
         invocations,
         apiReceipts: record(record(run.resultJson).apiToolReceipts),
@@ -367,7 +424,9 @@ export async function reconcileSafeNativeReplacements(
           });
         }
         const successorRunId = randomUUID();
-        const dueAt = new Date(now.getTime() + 30_000);
+        const dueAt = new Date(now.getTime() + (rateLimited
+          ? RATE_LIMIT_DELAYS_MS[Math.min(Math.max(current.attempt, 1), RATE_LIMIT_DELAYS_MS.length) - 1]!
+          : 30_000));
         const predecessorContext = { ...record(run.contextSnapshot) };
         // History comes from the failed source run. Consumed wake fields must
         // not grant this automatic retry fresh comment/resume authority.
