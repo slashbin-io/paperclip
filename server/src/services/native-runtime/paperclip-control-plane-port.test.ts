@@ -451,11 +451,18 @@ describe("PaperclipControlPlanePort conformance", () => {
         payload: { schema: "paperclip.tool.execution.v1", executionId: "exec.one.two", transport: "process", operation: "execute",
           name: "shell", target: null, namespace: null, readOnly: false, status: "completed", durationMs: 1, exitCode: 0,
           progress: null, output: text, outputBytes: text.length, outputTruncated: false, outputDigest: digest },
-        keeps: [[["executionId"], "exec.one.two"], [["outputDigest"], digest], [["output"], "password=***REDACTED***"]] },
+        keeps: [[["executionId"], "exec.one.two"], [["outputDigest"], digest], [["output"], "***REDACTED***"]] },
+      // The control plane emits this one, so it has its own source and sequence.
+      { name: "accepted result", eventType: "run.result.accepted", payload: { result },
+        keeps: [[["result", "schema"], "paperclip.run_result.v1"], [["result", "reportedWorkDisposition"], result.reportedWorkDisposition],
+          [["result", "verification", "0", "status"], "passed"]] },
     ];
+    const controlInstanceId = `stored-redaction-control-${runId}`;
     const events = cases.map(({ eventType, payload }, index) => JSON.parse(JSON.stringify({
       schema: "paperclip.prp.event.v1", schemaVersion: 1, sourceEventId: `stored-redaction:${index + 1}`,
-      sourceSeq: index + 1, sourceInstanceId: runnerInstanceId, sourceKind: "runner", runId,
+      ...(eventType === "run.result.accepted"
+        ? { sourceSeq: 1, sourceInstanceId: controlInstanceId, sourceKind: "control_plane" }
+        : { sourceSeq: index + 1, sourceInstanceId: runnerInstanceId, sourceKind: "runner" }), runId,
       normalizedSessionId: sessionId, turnId: "turn-1", itemId: "item-1", eventType, priority: 0,
       emittedAt: "2026-09-08T10:30:00.000Z", payload,
     })) as PrpEvent);
@@ -465,7 +472,7 @@ describe("PaperclipControlPlanePort conformance", () => {
     expect(committed).toEqual(events);
 
     const rows = await db.select().from(heartbeatRunEvents)
-      .where(eq(heartbeatRunEvents.runId, runId)).orderBy(asc(heartbeatRunEvents.sourceSeq));
+      .where(eq(heartbeatRunEvents.runId, runId)).orderBy(asc(heartbeatRunEvents.seq));
     const at = (value: unknown, path: string[]) => path.reduce<unknown>((node, key) => (node as Record<string, unknown>)?.[key], value);
     const leaks = cases.filter((_, index) => JSON.stringify(rows[index]).includes(secret)).map(({ name }) => name);
     expect(leaks).toEqual([]);
@@ -476,8 +483,17 @@ describe("PaperclipControlPlanePort conformance", () => {
       for (const [path, expected] of keeps) expect(at(payload, path), `${name}: ${path.join(".")}`).toEqual(expected);
     });
     const replayed = await port.replayEvents({ runId, sourceInstanceId: runnerInstanceId, afterSourceSeq: 0, limit: 100 });
-    expect(replayed.events.map((event) => event.sourceEventId)).toEqual(events.map((event) => event.sourceEventId));
-    expect(replayed.highestContiguousSourceSeq).toBe(events.length);
+    const runnerEvents = events.filter((event) => event.sourceKind === "runner");
+    expect(replayed.events.map((event) => event.sourceEventId)).toEqual(runnerEvents.map((event) => event.sourceEventId));
+    expect(replayed.highestContiguousSourceSeq).toBe(runnerEvents.length);
+
+    // Finalization offers the original result under the stored envelope.
+    const [storedAccepted] = (await port.replayEvents({
+      runId, sourceInstanceId: controlInstanceId, afterSourceSeq: 0, limit: 10,
+    })).events as PrpEvent[];
+    await expect(port.appendEvent({ ...storedAccepted!, payload: { result } } as PrpEvent)).resolves.toMatchObject({ disposition: "duplicate" });
+    await expect(port.appendEvent(storedAccepted!)).rejects.toThrow();
+    duplicates.length = 0;
 
     // Deduplication follows the original bytes, not the masked copy.
     for (const event of events) {

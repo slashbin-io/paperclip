@@ -2622,9 +2622,16 @@ describe("executeNativeSession recovery", () => {
     },
   );
 
-  it.each(["final event append", "run completion"] as const)(
-    "confirms durable completion when %s commits before its acknowledgement stalls",
-    async (stalledBoundary) => {
+  it.each([
+    // A control plane may store a masked copy of the result.
+    { stalledBoundary: "final event append", stored: "exact" },
+    { stalledBoundary: "run completion", stored: "exact" },
+    { stalledBoundary: "final event append", stored: "masked" },
+    { stalledBoundary: "run completion", stored: "masked" },
+    { stalledBoundary: "run completion", stored: "different" },
+  ] as const)(
+    "confirms durable completion when $stalledBoundary commits before its acknowledgement stalls ($stored stored copy)",
+    async ({ stalledBoundary, stored }) => {
       vi.useFakeTimers();
       try {
         const never = new Promise<never>(() => undefined);
@@ -2635,6 +2642,8 @@ describe("executeNativeSession recovery", () => {
         let stalledOnce = false;
         let stalledSignal: AbortSignal | undefined;
         const events: PrpEvent[] = [];
+        // The control plane compares original bytes, never its masked copy.
+        const originals = new Map<string, string>();
         let durableCompletion: unknown = null;
         const session: NativeSession = {
           identity: () => identity,
@@ -2693,7 +2702,26 @@ describe("executeNativeSession recovery", () => {
                 candidate.sourceInstanceId === appended.sourceInstanceId &&
                 candidate.sourceSeq === appended.sourceSeq,
             );
-            if (existing === undefined) events.push(appended);
+            const original = JSON.stringify(appended.payload);
+            if (existing === undefined) {
+              const accepted = appended.eventType === "run.result.accepted";
+              originals.set(
+                appended.sourceEventId,
+                accepted && stored === "different"
+                  ? original.replace(result.summary, "password=another")
+                  : original,
+              );
+              events.push(
+                accepted && stored !== "exact"
+                  ? {
+                      ...appended,
+                      payload: { result: { ...result, summary: "masked" } },
+                    }
+                  : appended,
+              );
+            } else if (originals.get(appended.sourceEventId) !== original) {
+              throw new Error("native_event_replay_conflict");
+            }
             if (
               stalledBoundary === "final event append" &&
               appended.sourceKind === "control_plane" &&
@@ -2753,8 +2781,15 @@ describe("executeNativeSession recovery", () => {
         await finalizationStalled;
         expect(stalledSignal?.aborted).toBe(false);
 
+        const settled = Promise.allSettled([execution]);
         await vi.advanceTimersByTimeAsync(10);
 
+        if (stored === "different") {
+          expect(await settled).toMatchObject([
+            { status: "rejected", reason: { message: "native_event_replay_conflict" } },
+          ]);
+          return;
+        }
         await expect(execution).resolves.toMatchObject({
           result,
           terminal,

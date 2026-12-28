@@ -45,6 +45,7 @@ SERVER_FILES=(
 RUNNER_FILES=(
   control-plane/durable-prp-control-plane.ts
   live/runnerd-codex-transport.ts
+  native-session-runtime.ts
   semantic-tools/dispatcher.ts
   semantic-tools/paperclip-dispatcher.ts
   semantic-tools/redaction.ts
