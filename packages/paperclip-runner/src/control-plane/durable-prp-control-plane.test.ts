@@ -23,9 +23,11 @@ import { NativeSessionProtocolIntegrityError } from "../contracts/native-session
 import { createCapabilityRunnerdCodexTransport, createCapabilityRunnerdProviderEnvironment } from "../live/runnerd-codex-transport.js";
 import { ACPX_CREDENTIAL_BINDING_ENV, createAcpxSidecarHostEnvironment } from "../drivers/acpx/environment.js";
 import { validatePrpEvent } from "../protocol/replay-contract.js";
-import { digestPaperclipSemanticContent } from "../semantic-tools/receipts.js";
+import { redactPaperclipSemanticValue } from "../semantic-tools/redaction.js";
+import semanticInputDigests from "./semantic-input-digest.fixture.json" with { type: "json" };
 import {
   DurablePrpControlPlane,
+  durableRecoveryInternals,
   SemanticToolNotDispatchedError,
   inspectWarmRunTransition,
   spawnRunner,
@@ -1164,6 +1166,12 @@ async function receiveSecure(
   return value;
 }
 
+function semanticInputDigest(input: unknown): string {
+  return `sha256:${createHash("sha256")
+    .update(durableRecoveryInternals.canonicalJson(input))
+    .digest("hex")}`;
+}
+
 function semanticInputEvent(sourceSeq = 1): Record<string, unknown> {
   return {
     protocol: "paperclip.runner",
@@ -1204,7 +1212,7 @@ function semanticInputEvent(sourceSeq = 1): Record<string, unknown> {
           },
           idempotencyKey: null,
           content: {
-            digest: digestPaperclipSemanticContent({}),
+            digest: semanticInputDigest({}),
             redactionDisposition: "digest_only",
             references: [],
           },
@@ -1848,7 +1856,7 @@ describe.sequential("DurablePrpControlPlane", () => {
       ).semantic_tool as Record<string, unknown>;
       semantic.input = { changed: true };
       (semantic.content as Record<string, unknown>).digest =
-        digestPaperclipSemanticContent(semantic.input);
+        semanticInputDigest(semantic.input);
       sendSecure(client, changed);
       await expect(receiveSecure(client)).resolves.toBeNull();
       expect(onProtocolIntegrityError).toHaveBeenCalledTimes(1);
@@ -2219,6 +2227,45 @@ describe.sequential("DurablePrpControlPlane", () => {
     }
   });
 
+  it("accepts every shared execution-input digest and rejects altered input", async () => {
+    // Some of these inputs change under diagnostic masking, some do not. The
+    // wire digest must follow the input that executes in both groups.
+    const masked = semanticInputDigests.cases.filter(({ input }) =>
+      semanticInputDigest(redactPaperclipSemanticValue(input)) !== semanticInputDigest(input));
+    expect(masked.length).toBeGreaterThan(30);
+    expect(masked.length).toBeLessThan(semanticInputDigests.cases.length);
+    const exchange = async (input: unknown, digest: string) => {
+      const root = mkdtempSync(resolve(tmpdir(), "paperclip-input-digest-"));
+      const handler = vi.fn(async (_call: unknown) => ({ result: { ok: true } }));
+      const onProtocolIntegrityError = vi.fn();
+      const core = new DurablePrpControlPlane({ stateDirectory: root, identity, expectedRunnerVersion,
+        expectedRunnerDigest, onSemanticToolInput: handler, onProtocolIntegrityError });
+      try {
+        await core.start();
+        const client = (await authenticate(core, core.issueBootstrapTicket()))!;
+        const event = semanticInputEvent();
+        const semantic = ((event.payload as any).payload as any).semantic_tool;
+        semantic.input = input;
+        semantic.content.digest = digest;
+        sendSecure(client, event);
+        await vi.waitFor(() => expect(handler.mock.calls.length + onProtocolIntegrityError.mock.calls.length).toBe(1));
+        client.socket.destroy();
+        return { received: handler.mock.calls[0]?.[0], error: onProtocolIntegrityError.mock.calls[0]?.[0] };
+      } finally { await core.stop(); rmSync(root, { recursive: true, force: true }); }
+    };
+    const failures: string[] = [];
+    for (const { name, input, digest } of semanticInputDigests.cases) {
+      const accepted = await exchange(input, digest);
+      if (accepted.error !== undefined || !JSON.stringify(accepted.received).includes(JSON.stringify(input))) failures.push(`refused: ${name}`);
+      const altered = await exchange({ ...input, altered: true }, digest);
+      if (altered.received !== undefined || !(altered.error instanceof NativeSessionProtocolIntegrityError)) failures.push(`accepted altered: ${name}`);
+    }
+    // A change only inside a value masking would erase is still a change.
+    const swapped = await exchange({ password: "second-value" }, semanticInputDigest({ password: "first-value" }));
+    if (swapped.received !== undefined || !(swapped.error instanceof NativeSessionProtocolIntegrityError)) failures.push("accepted a swapped protected value");
+    expect(failures).toEqual([]);
+  }, 60_000);
+
   it("delivers a large lossless result without copying its large input into the command", async () => {
     const root = mkdtempSync(resolve(tmpdir(), "paperclip-large-tool-result-"));
     const content = "日本語🦀".repeat(34_000) + "END";
@@ -2232,13 +2279,13 @@ describe.sequential("DurablePrpControlPlane", () => {
       const event = semanticInputEvent();
       const semantic = ((event.payload as any).payload as any).semantic_tool;
       semantic.input = args;
-      semantic.content.digest = digestPaperclipSemanticContent(args);
+      semantic.content.digest = semanticInputDigest(args);
       sendSecure(client, event);
       const frames = [await receiveSecure(client), await receiveSecure(client)];
       const wire = frames.find((frame) => frame?.kind === "command")!.payload as any;
       expect(wire.payload.result.content).toBe(content);
       expect(wire.payload.input).toBeUndefined();
-      expect(wire.payload.inputDigest).toBe(digestPaperclipSemanticContent(args).slice("sha256:".length));
+      expect(wire.payload.inputDigest).toBe(semanticInputDigest(args).slice("sha256:".length));
       expect(Buffer.byteLength(JSON.stringify(wire))).toBeLessThan(1024 * 1024);
       sendSecure(client, { protocol: "paperclip.runner", version: 1, kind: "command_result", payload: {
         commandId: wire.commandId, controllerSeq: wire.controllerSeq, commandType: wire.type,
