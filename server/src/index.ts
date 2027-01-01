@@ -1160,7 +1160,7 @@ async function startServerWithDatabaseTeardown(
   const executionControlSweeps = [
     ["finalization", () => reconcileAbandonedExecutionControl(db)],
     ["replacement", () => heartbeat ? reconcileSafeNativeReplacements(db, new Date(), { verifyStoppedSession: run => verifyStoppedNativeSessionForReplacement(db, run) }) : undefined],
-    ["stopped_session_release", () => heartbeat ? releaseStoppedNativeSessions(db, new Date(), { verifyStoppedSession: run => verifyStoppedNativeSessionForContinuation(db, run) }) : undefined],
+    ["stopped_session_release", () => heartbeat ? releaseStoppedNativeSessions(db, new Date(), { verifyStoppedSession: (run, onRefusal) => verifyStoppedNativeSessionForContinuation(db, run, onRefusal) }) : undefined],
     ["reconciliation_delivery", () => heartbeat ? deliverReconciledExecutions(db, heartbeat.wakeup) : undefined],
     ["status_delivery", () => deliverExecutionStatuses(db)],
     ["automatic_disposition", () => settleUnrecoverableExecutions(db)],

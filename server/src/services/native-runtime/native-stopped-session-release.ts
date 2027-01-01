@@ -63,6 +63,16 @@ async function recordStop(db: Db, runId: string) {
 
 /** Where the last bounded sweep stopped, so a later one reaches every other owner. */
 let cursor: string | null = null;
+/** Run and reason pairs already logged by this process. */
+const announced = new Set<string>();
+
+/** Log why a stopped run was not released, at once: no later run may ever meet its lock. */
+function announce(run: Run, reason: string) {
+  const key = `${run.id}:${reason}`;
+  if (announced.has(key)) return;
+  announced.add(key);
+  logger.warn({ companyId: run.companyId, runId: run.id, reason }, "stopped native session was not released");
+}
 
 /**
  * A failed session close leaves an in-memory lock that refuses every later run
@@ -81,7 +91,7 @@ export async function releaseStoppedNativeSessions(
   db: Db,
   now: Date,
   options: {
-    verifyStoppedSession: (run: Run) => Promise<{
+    verifyStoppedSession: (run: Run, onRefusal: (reason: string) => void) => Promise<{
       evidence: Record<string, unknown>;
       retire: () => boolean;
     } | null>;
@@ -105,12 +115,17 @@ export async function releaseStoppedNativeSessions(
   cursor = candidates.at(-1)?.run.id ?? null;
 
   let released = 0;
+  // Why each run this sweep could not release was refused.
+  const reasons = new Map<string, string>();
   // Refused again after an earlier release: that release did not clear the lock.
   const releasedAgain: Run[] = [];
   for (const { run, releasedBefore } of candidates) {
     try {
       if (!(await hasNativeLocalProcessStop(db, run.companyId, run.id))) await recordStop(db, run.id);
-      const stopped = await options.verifyStoppedSession(run);
+      const stopped = await options.verifyStoppedSession(run, (reason) => {
+        reasons.set(run.id, reason);
+        announce(run, reason);
+      });
       if (!stopped?.retire()) continue;
       await appendHeartbeatRunEvent(db, {
         companyId: run.companyId, runId: run.id, agentId: run.agentId,
@@ -151,7 +166,11 @@ export async function releaseStoppedNativeSessions(
       }
       locked.sort((a, b) => b.refusal.finishedAt!.getTime() - a.refusal.finishedAt!.getTime());
       if (!locked[0]) await resolveAlarm(db, companyId);
-      else if (await raiseAlarm(db, locked[0].refusal, locked[0].owners)) alarmed += 1;
+      else {
+        const { refusal, owners } = locked[0];
+        const refusalReasons = Object.fromEntries(owners.flatMap((id) => reasons.has(id) ? [[id, reasons.get(id)!]] : []));
+        if (await raiseAlarm(db, refusal, owners, refusalReasons)) alarmed += 1;
+      }
     } catch (error) {
       logger.error({ err: error, companyId }, "native session lock alarm could not be recorded; it will be retried");
     }
@@ -255,7 +274,7 @@ async function resolveAlarm(db: Db, companyId: string) {
   });
 }
 
-async function raiseAlarm(db: Db, refusal: Refusal, owners: string[]) {
+async function raiseAlarm(db: Db, refusal: Refusal, owners: string[], refusalReasons: Record<string, string>) {
   const previous = await latestAlarm(db, refusal.companyId);
   if (previous && (["active", "escalated"].includes(previous.status) ||
       previous.createdAt >= refusal.finishedAt!)) return false;
@@ -273,7 +292,7 @@ async function raiseAlarm(db: Db, refusal: Refusal, owners: string[]) {
       returnOwnerAgentId: refusal.agentId,
       cause: STOPPED_SESSION_ALARM_CAUSE,
       fingerprint: `${STOPPED_SESSION_ALARM_CAUSE}:${refusal.id}`,
-      evidence: { runId: refusal.id, blockingRunIds: owners },
+      evidence: { runId: refusal.id, blockingRunIds: owners, refusalReasons },
       nextAction: "New runs are refused because an earlier session's process could not be verified as stopped. " +
         "Check that process, then restart the server when no run is active.",
       wakePolicy: null,
@@ -282,7 +301,7 @@ async function raiseAlarm(db: Db, refusal: Refusal, owners: string[]) {
     });
   });
   logger.error(
-    { companyId: refusal.companyId, refusedRunId: refusal.id, blockingRunIds: owners },
+    { companyId: refusal.companyId, refusedRunId: refusal.id, blockingRunIds: owners, refusalReasons },
     "native session lock needs an operator: new runs are being refused",
   );
   return true;
