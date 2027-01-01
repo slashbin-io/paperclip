@@ -2526,25 +2526,30 @@ const STOPPED_PROVIDER_LIFECYCLES = {
 export async function verifyStoppedNativeSessionForContinuation(
   db: Db,
   run: typeof heartbeatRuns.$inferSelect,
+  /** Told which check refused: a stable code, never state or transcript content. */
+  onRefusal?: (reason: string) => void,
 ): Promise<{ evidence: Record<string, unknown>; retire: () => boolean } | null> {
+  const refuse = (reason: string) => { onRefusal?.(reason); return null; };
   try {
     if (run.runtimeMode !== "native" || !["failed", "cancelled", "interrupted", "timed_out"].includes(run.status) ||
-        !run.finishedAt || !run.nativeIssueId || !run.nativeSessionId || !run.runnerInstanceId) return null;
+        !run.finishedAt || !run.nativeIssueId || !run.nativeSessionId || !run.runnerInstanceId) return refuse("run_not_stopped");
     const execution = parseNativeExecutionInput(record(run.runnerProfileJson).nativeExecutionInput);
     if (!(["codex", "acpx"] as string[]).includes(execution.provider.kind) ||
         execution.binding.runId !== run.id || execution.binding.companyId !== run.companyId ||
         execution.binding.agentId !== run.agentId || execution.binding.issueId !== run.nativeIssueId ||
-        nativeSessionKey(execution) !== run.nativeSessionId ||
-        record(run.runnerProfileJson).nativeToolContractFingerprint !== nativeToolContractFingerprintForTarget("local")) return null;
+        nativeSessionKey(execution) !== run.nativeSessionId) return refuse("execution_binding_mismatch");
+    if (record(run.runnerProfileJson).nativeToolContractFingerprint !== nativeToolContractFingerprintForTarget("local")) {
+      return refuse("tool_contract_changed");
+    }
     const scope = nativeSessionScopeKey(execution);
     const idle = () => !activeNativeSessions.has(run.id) && !executingRunnerdSessionScopes.has(scope) &&
       !initializingSessionToolAuthorities.has(scope) && !warmNativeSessions.has(scope);
-    if (!idle()) return null;
+    if (!idle()) return refuse("session_busy");
     const leases = await db.select().from(environmentLeases).where(and(
       eq(environmentLeases.companyId, run.companyId), eq(environmentLeases.heartbeatRunId, run.id)));
-    if (leases.some(lease => lease.provider !== "local" || !lease.releasedAt || lease.cleanupStatus === "failed")) return null;
+    if (leases.some(lease => lease.provider !== "local" || !lease.releasedAt || lease.cleanupStatus === "failed")) return refuse("lease_not_released");
     const stopped = await readNativeLocalProcessStop(db, run.companyId, run.id);
-    if (!stopped) return null;
+    if (!stopped) return refuse("process_stop_unproven");
     const root = scopedRunnerdStateRoot(execution);
     const providerFile = runnerProviderStateFilename(execution);
     const snapshot = cleanupStateSnapshot(root, providerFile);
@@ -2552,46 +2557,73 @@ export async function verifyStoppedNativeSessionForContinuation(
     if (!durableIdentityMatchesExecution(identity, execution) || identity.runnerInstanceId !== run.runnerInstanceId ||
         !["runnerInstanceId", "environmentLeaseId", "runId", "normalizedSessionId", "turnId", "itemId"].every(key =>
           typeof identity[key] === "string" && identity[key] && snapshot.runner[key] === identity[key]) ||
-        !Array.isArray(snapshot.control.committedEvents)) return null;
+        !Array.isArray(snapshot.control.committedEvents)) return refuse("state_identity_mismatch");
     // An incomplete provider launch can own a process that never emitted its
     // session identity. It cannot be certified from an earlier owner's receipt.
     if (snapshot.control.schema !== "paperclip.runner.durable.control-plane-state.v1" ||
         snapshot.runner.schema !== RUNNERD_STATE_SCHEMA ||
         snapshot.provider.schema !== (execution.provider.kind === "codex" ? "paperclip.runner.codex-provider-state.v1" : ACPX_PROVIDER_STATE_SCHEMA) ||
-        !STOPPED_PROVIDER_LIFECYCLES[execution.provider.kind as "codex" | "acpx"].includes(String(snapshot.provider.lifecycle)) ||
-        snapshot.provider.startupAttempt != null) return null;
+        !STOPPED_PROVIDER_LIFECYCLES[execution.provider.kind as "codex" | "acpx"].includes(String(snapshot.provider.lifecycle))) {
+      return refuse("state_schema_or_lifecycle");
+    }
+    if (snapshot.provider.startupAttempt != null) return refuse("provider_startup_unfinished");
     const pending = JSON.stringify([snapshot.runner.outbox, snapshot.provider.pendingEvents, snapshot.provider.queuedEvents]);
-    if (/session\.(started|resumed|reconciled)/.test(pending)) return null;
+    if (/session\.(started|resumed|reconciled)/.test(pending)) return refuse("provider_identity_pending");
     const events = snapshot.control.committedEvents.map(entry => record(record(record(entry).envelope).payload));
     const providerEvents = events.filter(event => ["session.started", "session.resumed", "session.reconciled"].includes(String(event.eventType)));
-    if (!providerEvents.length) return null;
+    if (!providerEvents.length) return refuse("provider_identity_missing");
     const receipts = await db.select().from(heartbeatRunEvents).where(and(
       eq(heartbeatRunEvents.companyId, run.companyId), eq(heartbeatRunEvents.runId, run.id),
       eq(heartbeatRunEvents.sourceInstanceId, run.runnerInstanceId),
       inArray(heartbeatRunEvents.eventType, ["session.started", "session.resumed", "session.reconciled", "harness.diagnostic"])));
+    // A reconciliation that names no process is a note about the session opened
+    // before it: it owns nothing to stop, and the driver keeps no receipt of it.
+    const isNote = (event: Record<string, unknown>) => event.eventType === "session.reconciled" &&
+      record(event.payload).processId === undefined && record(event.payload).previousProcessId === undefined;
+    // The runner journal and the driver number their events separately, and the two
+    // drift apart once a session is resumed. Pair each launch with its receipt by order.
+    const launchReceipts = receipts.map(row => ({ row, event: record(record(row.payload).prpEvent) }))
+      .filter(({ event }) => event.eventType !== "harness.diagnostic" && !isNote(event))
+      .sort((a, b) => Number(a.event.sourceSeq) - Number(b.event.sourceSeq));
     const providerPids = new Set<number>();
+    const providerSessionIds = new Set<string>();
+    let launches = 0;
     for (const event of providerEvents) {
       const provider = record(event.payload);
       if (!validatePrpEvent(event).ok || event.sourceKind !== "runner" || event.sourceInstanceId !== run.runnerInstanceId ||
-          event.runId !== run.id || event.normalizedSessionId !== run.nativeSessionId ||
-          typeof provider.providerSessionId !== "string" || !provider.providerSessionId ||
-          !cleanupProcessAbsent(provider.processId) || provider.processId === stopped.processPid) return null;
+          event.runId !== run.id || event.normalizedSessionId !== run.nativeSessionId) return refuse("provider_event_invalid");
+      if (isNote(event)) {
+        if (!launches || (provider.providerSessionId !== undefined &&
+            !providerSessionIds.has(String(provider.providerSessionId)))) return refuse("reconciliation_unmatched");
+        continue;
+      }
+      if (typeof provider.providerSessionId !== "string" || !provider.providerSessionId) return refuse("provider_event_invalid");
+      if (!cleanupProcessAbsent(provider.processId) || provider.processId === stopped.processPid) {
+        return refuse("provider_process_not_absent");
+      }
       if (event.eventType === "session.reconciled" &&
-          (!providerPids.has(Number(provider.previousProcessId)) || !cleanupProcessAbsent(provider.previousProcessId))) return null;
-      const receipt = receipts.find(row => row.sourceEventId === `${run.runnerInstanceId}:${run.id}:${event.sourceSeq}`);
-      const durable = record(record(receipt?.payload).prpEvent);
+          (!providerPids.has(Number(provider.previousProcessId)) || !cleanupProcessAbsent(provider.previousProcessId))) {
+        return refuse("replaced_process_unproven");
+      }
+      const receipt = launchReceipts[launches++];
+      if (!receipt) return refuse("launch_receipt_missing");
+      const durable = receipt.event;
       const durableProvider = record(durable.payload);
-      if (!receipt || !validatePrpEvent(durable).ok || durable.sourceInstanceId !== event.sourceInstanceId ||
+      if (!validatePrpEvent(durable).ok || durable.sourceInstanceId !== event.sourceInstanceId ||
           durable.runId !== run.id || durable.normalizedSessionId !== run.nativeSessionId ||
           // Normalized session-open receipts omit turn/item IDs. Those belong
           // to the durable runner identity checked above, not the open event.
-          durable.sourceSeq !== event.sourceSeq || durable.eventType !== event.eventType ||
-          receipt.sourcePayloadSha256 !== nativeSha256(durable) ||
+          receipt.row.sourceEventId !== `${run.runnerInstanceId}:${run.id}:${durable.sourceSeq}` ||
+          durable.eventType !== event.eventType ||
+          receipt.row.sourcePayloadSha256 !== nativeSha256(durable) ||
           (durableProvider.processId !== undefined && durableProvider.processId !== provider.processId) ||
-          (durableProvider.driverSessionId ?? durableProvider.providerSessionId) !== provider.providerSessionId) return null;
+          (durableProvider.driverSessionId ?? durableProvider.providerSessionId) !== provider.providerSessionId) {
+        return refuse("launch_receipt_mismatch");
+      }
       providerPids.add(provider.processId);
+      providerSessionIds.add(provider.providerSessionId);
     }
-    if (receipts.filter(row => record(record(row.payload).prpEvent).eventType !== "harness.diagnostic").length !== providerEvents.length) return null;
+    if (launchReceipts.length !== launches) return refuse("launch_missing_from_journal");
     // ACPX's sidecar is not its agent process. Include separately recorded
     // owners from both the durable journal and the independent DB/checkpoint.
     // Extra evidence can only add a stop requirement, never waive one.
@@ -2610,7 +2642,7 @@ export async function verifyStoppedNativeSessionForContinuation(
     ]) {
       const pid = owner[key];
       if (pid === null || pid === undefined) continue;
-      if (!cleanupProcessAbsent(pid)) return null;
+      if (!cleanupProcessAbsent(pid)) return refuse("owner_process_not_absent");
       providerPids.add(pid);
     }
     const unchanged = () => idle() && cleanupProcessAbsent(stopped.processPid) &&
@@ -2620,12 +2652,17 @@ export async function verifyStoppedNativeSessionForContinuation(
         nativeSessionId: run.nativeSessionId, runnerInstanceId: run.runnerInstanceId,
         processPid: stopped.processPid, providerPids: [...providerPids], stateFingerprint: snapshot.fingerprint },
       retire: () => {
-        try { return unchanged() && completeTerminatedLocalNativeSessionCleanup({
-          companyId: run.companyId, runId: run.id, runnerInstanceId: run.runnerInstanceId!,
-        }); } catch { return false; }
+        try {
+          if (!unchanged()) { refuse("state_changed"); return false; }
+          const cleared = completeTerminatedLocalNativeSessionCleanup({
+            companyId: run.companyId, runId: run.id, runnerInstanceId: run.runnerInstanceId!,
+          });
+          if (!cleared) refuse("cleanup_lock_held");
+          return cleared;
+        } catch { refuse("retire_error"); return false; }
       },
     };
-  } catch { return null; }
+  } catch { return refuse("verification_error"); }
 }
 
 /** Prove that a crashed local Codex turn ended without external effects. No provider

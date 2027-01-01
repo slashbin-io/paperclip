@@ -131,7 +131,10 @@ const support = await getEmbeddedPostgresTestSupport();
   it("raises exactly one operator alarm on the first refused run when the stop cannot be verified", async () => {
     const owner = await company();
     const blocked = await stuck(owner, process.pid);
-    const options = { since, verifyStoppedSession: unproven };
+    const options = { since, verifyStoppedSession: async (_run: unknown, onRefusal: (reason: string) => void) => {
+      onRefusal("launch_receipt_mismatch");
+      return null;
+    } };
     expect(await releaseStoppedNativeSessions(db, now, options)).toMatchObject({ alarmed: 0 });
     expect(await alarms()).toHaveLength(0);
 
@@ -142,7 +145,8 @@ const support = await getEmbeddedPostgresTestSupport();
     const rows = await alarms();
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ sourceIssueId: first.issueId, ownerType: "board", status: "active",
-      evidence: { runId: first.id, blockingRunIds: [blocked.id] } });
+      evidence: { runId: first.id, blockingRunIds: [blocked.id],
+        refusalReasons: { [blocked.id]: "launch_receipt_mismatch" } } });
     // A live process keeps its identity and gets no stop receipt.
     const [row] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, blocked.id));
     expect(row!.processPid).toBe(process.pid);

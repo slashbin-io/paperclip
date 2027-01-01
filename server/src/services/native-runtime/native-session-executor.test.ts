@@ -4104,6 +4104,7 @@ describe("stopped native conversation physical cleanup", () => {
   it.each([...byLifecycle, ...["codex", "acpx"].flatMap(provider => [
     "stopped", "provider_alive", "worker_alive", "missing_receipt", "wrong_receipt", "new_launch",
     "foreign_run", "foreign_company", "foreign_runner", "remote", "unreleased", "changed_state", "changed_pid", "symlink", "startup_intent", "pending_identity", "wrong_schema", "replacement", "replacement_alive", "agent_alive", "checkpoint_owner_alive", "diagnostic_owner_alive", "normalized_session_receipt",
+    "resumed", "resumed_alive", "resumed_unreceipted", "resumed_journal_evicted", "unmatched_reconciliation",
   ].map(mode => ({ provider, mode, lifecycle: "turn_active" })))])("$provider $lifecycle $mode", async ({ provider, mode, lifecycle }) => {
     const base = await mkdtemp(join(tmpdir(), "native-conversation-cleanup-"));
     const previous = process.env.PAPERCLIP_RUNNER_STATE_DIR;
@@ -4132,9 +4133,17 @@ describe("stopped native conversation physical cleanup", () => {
       payload: { providerDescriptor: { agentProcessId: mode === "agent_alive" ? process.pid : 99_999_996 }, providerSessionId: "provider-session", processId: mode === "provider_alive" ? process.pid : 99_999_998 } };
     const replacement = { ...event, sourceSeq: 2, sourceEventId: "replacement", eventType: "session.reconciled",
       payload: { ...event.payload, processId: mode === "replacement_alive" ? process.pid : 99_999_997, previousProcessId: event.payload.processId } };
-    const providerEvents = mode.startsWith("replacement") ? [event, replacement] : [event];
+    // The shapes a resume after a server restart leaves behind: the journal and the
+    // driver have numbered the resume differently, and the reconciliation names no process.
+    const resumed = { ...event, sourceSeq: 12, sourceEventId: "resumed", eventType: "session.resumed",
+      payload: { ...event.payload, processId: mode === "resumed_alive" ? process.pid : 99_999_997 } };
+    const reconciled = { ...event, sourceSeq: 13, sourceEventId: "reconciled", eventType: "session.reconciled",
+      payload: { providerSessionId: mode === "unmatched_reconciliation" ? "another-session" : "provider-session", activeProviderTurnId: null } };
+    const resumedMode = mode.startsWith("resumed") || mode === "unmatched_reconciliation";
+    const providerEvents: Array<Record<string, any>> = mode.startsWith("replacement") ? [event, replacement]
+      : resumedMode ? [...(mode === "resumed_journal_evicted" ? [] : [event]), resumed, reconciled] : [event];
     if (mode === "diagnostic_owner_alive") providerEvents.push({ ...event, eventType: "harness.diagnostic",
-      payload: { providerMethod: "acpx/process", role: "acp_agent", pid: process.pid } } as unknown as typeof event);
+      payload: { providerMethod: "acpx/process", role: "acp_agent", pid: process.pid } });
     const providerState = { schema: mode === "wrong_schema" ? "unknown" : `paperclip.runner.${provider}-provider-state.${provider === "codex" ? "v1" : "v3"}`, lifecycle,
       // What a dead transport leaves behind: a closed provider whose exit the runner never confirmed.
       ...(mode === "transport_failed" ? { providerExitUnconfirmed: true, pendingEvents: [{ eventType: "turn.failed" }, { eventType: "run.terminal" }] } : {}),
@@ -4146,10 +4155,14 @@ describe("stopped native conversation physical cleanup", () => {
       sourcePayloadSha256: mode === "wrong_receipt" ? "wrong" : hash(normalizedEvent), payload: { prpEvent: normalizedEvent } };
     const stop = { eventType: mode === "new_launch" ? "native.process_start_requested" : "native.local_process_stopped",
       payload: { processPid: mode === "worker_alive" ? process.pid : 99_999_999, processGroupId: mode === "worker_alive" ? process.pid : 99_999_999 } };
+    const driverResumed = { ...resumed, sourceSeq: 11 };
+    const resumedReceipt = { sourceEventId: `${identity.runnerInstanceId}:${identity.runId}:11`,
+      sourcePayloadSha256: hash(driverResumed), payload: { prpEvent: driverResumed } };
     let queryIndex = 0;
     const db = { select() { const rows = [
       [{ provider: mode === "remote" ? "daytona" : "local", releasedAt: mode === "unreleased" ? null : new Date() }],
-      [stop], mode === "missing_receipt" ? [] : [receipt, ...(mode.startsWith("replacement") ? [{ ...receipt, sourceEventId: `${identity.runnerInstanceId}:${identity.runId}:2`, sourcePayloadSha256: hash(replacement), payload: { prpEvent: replacement } }] : [])],
+      [stop], mode === "missing_receipt" ? [] : [receipt, ...(mode.startsWith("replacement") ? [{ ...receipt, sourceEventId: `${identity.runnerInstanceId}:${identity.runId}:2`, sourcePayloadSha256: hash(replacement), payload: { prpEvent: replacement } }] : []),
+        ...(resumedMode && mode !== "resumed_unreceipted" ? [resumedReceipt] : [])],
     ][queryIndex++] ?? [];
       const q: any = { from: () => q, where: () => q, orderBy: () => q, limit: () => q,
         then: Promise.resolve(rows).then.bind(Promise.resolve(rows)) }; return q;
@@ -4166,14 +4179,26 @@ describe("stopped native conversation physical cleanup", () => {
       await writeFile(runnerPath, JSON.stringify(durableRunnerState({ ...identity, ...(mode === "foreign_run" ? { runId: "foreign" } : {}) }, "ready")));
       await writeFile(join(root, `runner/${provider}-provider-state.json`), JSON.stringify(providerState));
       if (mode === "symlink") { await rename(runnerPath, join(base, "external")); await symlink(join(base, "external"), runnerPath); }
-      const proof = await verifyStoppedNativeSessionForContinuation(db, run);
-      if (["stopped", "transport_failed", "changed_state", "changed_pid", "replacement", "normalized_session_receipt"].includes(mode)) {
+      const onRefusal = vi.fn();
+      const proof = await verifyStoppedNativeSessionForContinuation(db, run, onRefusal);
+      if (["stopped", "transport_failed", "changed_state", "changed_pid", "replacement", "normalized_session_receipt", "resumed"].includes(mode)) {
+        expect(onRefusal).not.toHaveBeenCalled();
         expect(proof).not.toBeNull();
         if (mode === "changed_state") await writeFile(runnerPath, "{}");
         const kill = mode === "changed_pid" ? vi.spyOn(process, "kill").mockReturnValue(true) : null;
-        try { expect(proof!.retire()).toBe(["stopped", "transport_failed", "replacement", "normalized_session_receipt"].includes(mode)); } finally { kill?.mockRestore(); }
+        try { expect(proof!.retire()).toBe(["stopped", "transport_failed", "replacement", "normalized_session_receipt", "resumed"].includes(mode)); } finally { kill?.mockRestore(); }
         expect(await readFile(join(root, `runner/${provider}-provider-state.json`), "utf8")).toBe(JSON.stringify(providerState));
-      } else expect(proof).toBeNull();
+        if (mode === "changed_state") expect(onRefusal).toHaveBeenLastCalledWith("state_changed");
+      } else {
+        expect(proof).toBeNull();
+        expect(onRefusal).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/^[a-z_]+$/));
+        const reason = ({ resumed_alive: "provider_process_not_absent", resumed_unreceipted: "launch_receipt_missing",
+          resumed_journal_evicted: "launch_receipt_mismatch", unmatched_reconciliation: "reconciliation_unmatched",
+          provider_alive: "provider_process_not_absent", wrong_receipt: "launch_receipt_mismatch",
+          missing_receipt: "launch_receipt_missing" } as Record<string, string>)[mode];
+        // Checks that run earlier answer first for a state no lifecycle can save.
+        if (reason && lifecycle === "turn_active") expect(onRefusal).toHaveBeenCalledWith(reason);
+      }
     } finally {
       if (previous === undefined) delete process.env.PAPERCLIP_RUNNER_STATE_DIR; else process.env.PAPERCLIP_RUNNER_STATE_DIR = previous;
       await rm(base, { recursive: true, force: true });
