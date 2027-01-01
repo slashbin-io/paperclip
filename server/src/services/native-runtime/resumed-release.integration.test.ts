@@ -105,7 +105,7 @@ describe("release of a run resumed across a server restart", () => {
     // Server process 1.
     let childLog = "";
     const child = spawn(resolve(import.meta.dirname, "../../../node_modules/.bin/tsx"),
-      [resolve(import.meta.dirname, "resumed-release.child.ts")], {
+      [resolve(import.meta.dirname, "__tests__/resumed-release.child.ts")], {
         cwd: resolve(import.meta.dirname, "../../.."), detached: true, stdio: ["ignore", "pipe", "pipe"],
         env: { ...process.env, RESUMED_RELEASE_CHILD: JSON.stringify({ connectionString: temporary.connectionString,
           execution, runnerInstanceId: native.runnerInstanceId }) },

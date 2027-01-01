@@ -1,9 +1,9 @@
 // First server process: launches one real native codex run and stays up until killed.
 import { createServer } from "node:http";
 import { createDb } from "@paperclipai/db";
-import { setupRunnerPrpWebSocketServer } from "../../realtime/runner-prp-ws.js";
-import { persistHeartbeatRunProcessMetadata } from "../heartbeat.js";
-import { executePaperclipNativeSession } from "./native-session-executor.js";
+import { setupRunnerPrpWebSocketServer } from "../../../realtime/runner-prp-ws.js";
+import { persistHeartbeatRunProcessMetadata } from "../../heartbeat.js";
+import { executePaperclipNativeSession } from "../native-session-executor.js";
 
 const input = JSON.parse(process.env.RESUMED_RELEASE_CHILD!);
 const db = createDb(input.connectionString);
