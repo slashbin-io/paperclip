@@ -66,6 +66,14 @@ let cursor: string | null = null;
 /** Run and reason pairs already logged by this process. */
 const announced = new Set<string>();
 
+/** Log why a stopped run was not released, at once: no later run may ever meet its lock. */
+function announce(run: Run, reason: string) {
+  const key = `${run.id}:${reason}`;
+  if (announced.has(key)) return;
+  announced.add(key);
+  logger.warn({ companyId: run.companyId, runId: run.id, reason }, "stopped native session was not released");
+}
+
 /**
  * A failed session close leaves an in-memory lock that refuses every later run
  * for the same company and provider. Release it once the old process is proven
@@ -114,7 +122,10 @@ export async function releaseStoppedNativeSessions(
   for (const { run, releasedBefore } of candidates) {
     try {
       if (!(await hasNativeLocalProcessStop(db, run.companyId, run.id))) await recordStop(db, run.id);
-      const stopped = await options.verifyStoppedSession(run, (reason) => reasons.set(run.id, reason));
+      const stopped = await options.verifyStoppedSession(run, (reason) => {
+        reasons.set(run.id, reason);
+        announce(run, reason);
+      });
       if (!stopped?.retire()) continue;
       await appendHeartbeatRunEvent(db, {
         companyId: run.companyId, runId: run.id, agentId: run.agentId,
@@ -158,12 +169,6 @@ export async function releaseStoppedNativeSessions(
       else {
         const { refusal, owners } = locked[0];
         const refusalReasons = Object.fromEntries(owners.flatMap((id) => reasons.has(id) ? [[id, reasons.get(id)!]] : []));
-        // An alarm that is already open is not rewritten, so the log carries each new reason.
-        for (const [runId, reason] of Object.entries(refusalReasons)) {
-          if (announced.has(`${runId}:${reason}`)) continue;
-          announced.add(`${runId}:${reason}`);
-          logger.warn({ companyId, runId, reason }, "stopped native session is blocking new runs and was not released");
-        }
         if (await raiseAlarm(db, refusal, owners, refusalReasons)) alarmed += 1;
       }
     } catch (error) {

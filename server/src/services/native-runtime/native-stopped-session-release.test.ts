@@ -9,6 +9,7 @@ import {
   getEmbeddedPostgresTestSupport,
   startEmbeddedPostgresTestDatabase,
 } from "../../__tests__/helpers/embedded-postgres.js";
+import { logger } from "../../middleware/logger.js";
 import {
   completeTerminatedLocalNativeSessionCleanup, executeNativeSession,
 } from "../../vendor/paperclip-runner/index.js";
@@ -151,6 +152,26 @@ const support = await getEmbeddedPostgresTestSupport();
     const [row] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, blocked.id));
     expect(row!.processPid).toBe(process.pid);
     expect(await events(blocked.id, "native.local_process_stopped")).toBe(0);
+  });
+
+  it("logs each reason once per run, before any later run is refused", async () => {
+    const blocked = await stuck(await company());
+    const warn = vi.spyOn(logger, "warn");
+    try {
+      const logged: number[] = [];
+      for (const reason of ["launch_receipt_mismatch", "launch_receipt_mismatch", "reconciliation_unmatched"]) {
+        expect(await releaseStoppedNativeSessions(db, now, { since, verifyStoppedSession: async (_run, onRefusal) => {
+          onRefusal(reason);
+          return null;
+        } })).toMatchObject({ scanned: 1, released: 0, alarmed: 0 });
+        expect(warn).toHaveBeenLastCalledWith(expect.objectContaining({ runId: blocked.id, reason }), expect.any(String));
+        logged.push(warn.mock.calls.length);
+      }
+      expect(logged).toEqual([1, 1, 2]);
+      expect(await events(blocked.id, STOPPED_SESSION_RELEASED_EVENT)).toBe(0);
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it("closes the alarm when the process is later verified gone", async () => {

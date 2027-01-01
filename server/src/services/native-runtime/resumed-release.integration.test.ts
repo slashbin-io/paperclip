@@ -149,6 +149,10 @@ describe("release of a run resumed across a server restart", () => {
     await new Promise(r => setTimeout(r, 2000));
     await recordNativeLocalProcessStop(db, finished!);
 
+    // The run really was launched twice, so the proof below meets the drifted numbering.
+    const launches = (await events(runId)).map(e => e.eventType).filter(t => t === "session.started" || t === "session.resumed");
+    expect(launches).toEqual(["session.started", "session.resumed"]);
+
     const reasons: string[] = [];
     const stopped = await verifyStoppedNativeSessionForContinuation(db, finished!, (reason) => reasons.push(reason));
     expect(reasons).toEqual([]);
